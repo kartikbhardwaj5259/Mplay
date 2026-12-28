@@ -72,6 +72,16 @@ function scoreCandidate(current: Track, candidate: Track): number {
     score += 1;
   }
 
+  if (!candidate.isPreview && candidate.duration >= 90) {
+    score += 1.5;
+  } else if (candidate.isPreview) {
+    score -= 2;
+  }
+
+  if (typeof candidate.playCount === 'number' && candidate.playCount > 0) {
+    score += Math.min(2, Math.log10(candidate.playCount + 10) * 0.25);
+  }
+
   return score;
 }
 

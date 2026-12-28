@@ -367,7 +367,7 @@ export function YouTubePlayer({
     <div
       ref={containerRef}
       aria-hidden="true"
-      className="pointer-events-none fixed -left-[9999px] -top-[9999px] h-[200px] w-[200px] overflow-hidden opacity-0"
+      className="pointer-events-none fixed right-0 bottom-0 -z-10 h-[200px] w-[200px] overflow-hidden opacity-[0.001]"
     />
   );
 }

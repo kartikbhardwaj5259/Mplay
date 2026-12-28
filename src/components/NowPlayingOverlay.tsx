@@ -202,15 +202,15 @@ export function NowPlayingOverlay({
   };
 
   const consoleContent = (
-    <div className="relative z-10 flex flex-col gap-4 sm:gap-5">
+    <div className="relative z-10 flex flex-col gap-3 sm:gap-4">
       {/* Track Metadata + Action Pills */}
-      <div className="flex items-start justify-between gap-4">
+      <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-ink-muted">
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-semibold text-accent">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-semibold text-accent ring-1 ring-accent/20">
               {formatTrackQualityLabel(track)}
             </span>
-            <span>{track.genre}</span>
+            <span className="font-medium">{track.genre}</span>
             {track.album && (
               <>
                 <span aria-hidden="true" className="hidden opacity-60 sm:inline">
@@ -222,7 +222,7 @@ export function NowPlayingOverlay({
           </div>
           <h2
             title={track.title}
-            className="font-display mt-2 line-clamp-2 text-xl font-bold leading-tight tracking-tight text-ink sm:line-clamp-3 sm:text-[32px]"
+            className="font-display mt-1.5 line-clamp-1 text-xl font-bold leading-tight tracking-tight text-ink sm:line-clamp-2 sm:text-[30px]"
           >
             {track.title}
           </h2>
@@ -231,7 +231,7 @@ export function NowPlayingOverlay({
           </p>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2 pt-1">
+        <div className="flex shrink-0 items-center gap-2 pt-0.5">
           <button
             type="button"
             onClick={() => onToggleLike(track)}
@@ -323,7 +323,7 @@ export function NowPlayingOverlay({
           onClick={onTogglePlay}
           disabled={!canControl}
           aria-label={isPlaying ? 'Pause' : 'Play'}
-          className="flex h-[62px] w-[62px] items-center justify-center rounded-full bg-accent text-white shadow-[0_12px_30px_-6px_rgba(0,0,0,0.42),0_1.5px_1px_rgba(255,255,255,0.45)_inset] transition-all duration-150 hover:scale-105 hover:bg-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-subtle"
+          className="flex h-[64px] w-[64px] items-center justify-center rounded-full bg-accent text-white shadow-[0_14px_34px_-4px_rgba(0,0,0,0.48),0_1.5px_1.5px_rgba(255,255,255,0.48)_inset] ring-1 ring-white/25 transition-all duration-150 hover:scale-105 hover:bg-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-subtle"
         >
           {isPlaying ? (
             <Pause size={24} fill="currentColor" />
@@ -596,15 +596,15 @@ export function NowPlayingOverlay({
           </div>
         </div>
       ) : (
-        /* Framed Artwork Mode (default) */
+        /* Framed Artwork Mode (default): Huge centerpiece artwork + solid bottom-anchored console */
         <div
           ref={scrollContainerRef}
-          className="smooth-scroll-area relative z-10 mx-auto flex min-h-0 w-full max-w-[1140px] flex-1 flex-col items-center justify-start overflow-y-auto px-4 pt-1 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:justify-center sm:px-8 sm:py-4 lg:grid lg:grid-cols-12 lg:gap-10 lg:py-6"
+          className="smooth-scroll-area relative z-10 mx-auto flex min-h-0 w-full max-w-[1220px] flex-1 flex-col justify-between overflow-y-auto px-3.5 pt-1 pb-[calc(0.9rem+env(safe-area-inset-bottom,0px))] sm:px-8 sm:py-4 lg:grid lg:grid-cols-12 lg:items-end lg:gap-10 lg:pb-8 lg:pt-4"
         >
-          <div className="mt-1 flex w-full max-w-[min(86vw,345px)] shrink-0 flex-col items-center sm:my-0 sm:max-w-[430px] lg:col-span-6 lg:max-w-[520px] lg:justify-self-center">
+          <div className="flex min-h-0 flex-1 w-full items-center justify-center py-1 lg:col-span-7 lg:h-full lg:py-0">
             <div
-              className={`relative w-full transition-transform duration-700 ease-out will-change-transform ${
-                isPlaying ? 'scale-100' : 'scale-[0.96]'
+              className={`relative w-[min(92vw,45dvh)] max-w-[440px] sm:w-[min(78vw,48dvh)] sm:max-w-[490px] lg:w-full lg:max-w-[min(580px,66dvh)] xl:max-w-[min(620px,68dvh)] transition-transform duration-700 ease-out will-change-transform ${
+                isPlaying ? 'scale-100' : 'scale-[0.965]'
               }`}
             >
               {backdropSrc && (
@@ -614,31 +614,31 @@ export function NowPlayingOverlay({
                   aria-hidden="true"
                   referrerPolicy="no-referrer"
                   onError={handleBackdropError}
-                  className={`pointer-events-none absolute -inset-3 -z-10 h-[calc(100%+24px)] w-[calc(100%+24px)] rounded-[40px] object-cover blur-3xl transition-opacity duration-700 ${
-                    isPlaying ? 'opacity-50' : 'opacity-22'
+                  className={`pointer-events-none absolute -inset-4 -z-10 h-[calc(100%+32px)] w-[calc(100%+32px)] rounded-[44px] object-cover blur-3xl transition-opacity duration-700 ${
+                    isPlaying ? 'opacity-60' : 'opacity-28'
                   }`}
                 />
               )}
-              <div className="liquid-glass-artwork-frame rounded-[28px] p-2 sm:rounded-[34px] sm:p-3">
-                <div className="aspect-square w-full overflow-hidden rounded-[20px] border border-white/35 bg-surface shadow-xl ring-1 ring-white/25 sm:rounded-[24px]">
+              <div className="liquid-glass-artwork-frame rounded-[30px] p-1.5 sm:rounded-[36px] sm:p-2.5">
+                <div className="aspect-square w-full overflow-hidden rounded-[24px] border border-white/40 bg-surface shadow-[0_24px_60px_-14px_rgba(0,0,0,0.45)] ring-1 ring-white/25 sm:rounded-[28px]">
                   <CoverArt
                     src={track.artworkUrl}
                     alt={track.title}
                     loading="eager"
                     fetchPriority="high"
                     className="h-full w-full object-cover"
-                    iconSize={76}
+                    iconSize={84}
                   />
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="relative mt-4 w-full max-w-xl lg:col-span-6 lg:mt-0 lg:max-w-none">
-            <div className="liquid-glass-card relative rounded-[30px] p-5 sm:rounded-[32px] sm:p-7">
+          <div className="relative mt-2 w-full max-w-xl shrink-0 self-center lg:col-span-5 lg:mt-0 lg:max-w-none lg:self-end">
+            <div className="liquid-glass-card relative rounded-[30px] p-4 sm:rounded-[34px] sm:p-6">
               <div
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 overflow-hidden rounded-[32px]"
+                className="pointer-events-none absolute inset-0 overflow-hidden rounded-[34px]"
               >
                 <div className="liquid-glass-sheen absolute inset-0" />
               </div>

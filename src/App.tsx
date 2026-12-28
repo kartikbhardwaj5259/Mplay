@@ -79,6 +79,7 @@ import {
   type AppearanceSettings,
 } from './lib/appearance';
 import { getRelatedSearchQuery, mergeRelatedQueue, pickAutoQueueTracks } from './lib/autoplay';
+import { rankRecommendedTracks } from './lib/recommendations';
 import {
   createRefreshSeed,
   loadSeenGenreArtworks,
@@ -255,9 +256,15 @@ export default function App() {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
   const loadedTrackIdRef = useRef<string | null>(null);
+  const suppressAudioPauseUntilRef = useRef(0);
+  const hasStartedAudioRef = useRef(false);
   const audioQualityRef = useRef<AudioQualityMode>(audioQuality);
   audioQualityRef.current = audioQuality;
   const pendingRoomJoinRef = useRef<string | null>(null);
+  const likedTracksRef = useRef<Track[]>(likedTracks);
+  likedTracksRef.current = likedTracks;
+  const historyRef = useRef<HistoryRecord[]>(history);
+  historyRef.current = history;
 
   profileRef.current = profile;
   rightTabRef.current = rightTab;
@@ -283,6 +290,8 @@ export default function App() {
   const canControl = !activeRoom || !activeRoom.hostOnlyControls || isHost;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
+  const soloPlayingRef = useRef(soloPlaying);
+  soloPlayingRef.current = soloPlaying;
 
   const sendWs = useCallback((event: ClientToServerEvent) => {
     const ws = wsRef.current;
@@ -399,6 +408,8 @@ export default function App() {
     const audio = audioRef.current;
     if (!audio) return;
     if (!soloTrack) {
+      suppressAudioPauseUntilRef.current = Date.now() + 800;
+      hasStartedAudioRef.current = false;
       audio.pause();
       audio.removeAttribute('src');
       loadedTrackIdRef.current = null;
@@ -407,6 +418,8 @@ export default function App() {
       return;
     }
     if (soloTrack.source === 'youtube') {
+      suppressAudioPauseUntilRef.current = Date.now() + 800;
+      hasStartedAudioRef.current = false;
       audio.pause();
       audio.removeAttribute('src');
       loadedTrackIdRef.current = null;
@@ -419,14 +432,44 @@ export default function App() {
     let cancelled = false;
     const loadKey = `${soloTrack.id}:${audioQuality}`;
 
+    const attemptPlay = () => {
+      if (cancelled) return;
+      const playPromise = audio.play();
+      if (!playPromise) return;
+      playPromise
+        .then(() => {
+          if (!cancelled) setAutoplayBlocked(false);
+        })
+        .catch((err: unknown) => {
+          if (cancelled) return;
+          const name = (err as { name?: string })?.name;
+          if (name === 'AbortError') {
+            return;
+          }
+          if (name === 'NotAllowedError') {
+            setAutoplayBlocked(true);
+            return;
+          }
+          // Transient buffer failure on slow CDN edge: retry once when ready
+          const retryOnReady = () => {
+            audio.removeEventListener('canplay', retryOnReady);
+            if (!cancelled && soloPlayingRef.current && soloTrackRef.current?.id === soloTrack.id) {
+              void audio.play().then(() => setAutoplayBlocked(false)).catch(() => {});
+            }
+          };
+          audio.addEventListener('canplay', retryOnReady, { once: true });
+        });
+    };
+
     const applySoloSrcAndPlayback = (src?: string) => {
       if (cancelled) return;
       if (src && loadedTrackIdRef.current !== loadKey) {
+        suppressAudioPauseUntilRef.current = Date.now() + 900;
+        hasStartedAudioRef.current = false;
         const preservePos =
           loadedTrackIdRef.current?.startsWith(`${soloTrack.id}:`) ? audio.currentTime || 0 : 0;
         audio.src = src;
         loadedTrackIdRef.current = loadKey;
-        audio.load();
         if (preservePos > 0.5) {
           const restore = () => {
             try {
@@ -442,11 +485,9 @@ export default function App() {
         }
       }
       if (soloPlaying) {
-        audio
-          .play()
-          .then(() => setAutoplayBlocked(false))
-          .catch(() => setAutoplayBlocked(true));
+        attemptPlay();
       } else {
+        suppressAudioPauseUntilRef.current = Date.now() + 600;
         audio.pause();
       }
     };
@@ -488,6 +529,22 @@ export default function App() {
     const handleTimeUpdate = () => {
       setCurrentTime(audio.currentTime || 0);
     };
+    const handlePlaying = () => {
+      hasStartedAudioRef.current = true;
+      setAutoplayBlocked(false);
+    };
+    const handleExternalPause = () => {
+      if (
+        !activeRoomRef.current &&
+        soloPlayingRef.current &&
+        hasStartedAudioRef.current &&
+        !audio.ended &&
+        Boolean(audio.currentSrc) &&
+        Date.now() >= suppressAudioPauseUntilRef.current
+      ) {
+        setSoloPlaying(false);
+      }
+    };
     const handleLoadedMetadata = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
@@ -517,11 +574,15 @@ export default function App() {
     };
 
     audio.addEventListener('timeupdate', handleTimeUpdate);
+    audio.addEventListener('playing', handlePlaying);
+    audio.addEventListener('pause', handleExternalPause);
     audio.addEventListener('loadedmetadata', handleLoadedMetadata);
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('error', handleError);
     return () => {
       audio.removeEventListener('timeupdate', handleTimeUpdate);
+      audio.removeEventListener('playing', handlePlaying);
+      audio.removeEventListener('pause', handleExternalPause);
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('error', handleError);
@@ -967,18 +1028,28 @@ export default function App() {
     try {
       const nextTracks = await fetchTrendingTracksSmart({
         genre,
-        limit: 24,
+        limit: 36,
         seed: seedValue,
         excludeIds: seenSuggestionsRef.current.slice(0, 48),
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
 
-      setTrendingTracks(nextTracks);
-      if (nextTracks.length > 0) {
+      const curatedTracks = rankRecommendedTracks({
+        tracks: nextTracks,
+        likedTracks: likedTracksRef.current,
+        history: historyRef.current,
+        seenIds: new Set(seenSuggestionsRef.current),
+        seed: seedValue,
+        limit: 24,
+        currentTrack: currentTrackRef.current,
+      });
+
+      setTrendingTracks(curatedTracks);
+      if (curatedTracks.length > 0) {
         const nextSeen = mergeSeenTrackIds(
           seenSuggestionsRef.current,
-          nextTracks.map((t) => t.id)
+          curatedTracks.map((t) => t.id)
         );
         seenSuggestionsRef.current = nextSeen;
         saveSeenTrackIds(nextSeen);
@@ -1547,10 +1618,19 @@ export default function App() {
       if (!currentTrackRef.current || !canControlRef.current) return;
       switch (event.action) {
         case 'play':
-          if (!isPlayingRef.current) handleTogglePlayRef.current();
+          if (activeRoomRef.current) {
+            if (!isPlayingRef.current) handleTogglePlayRef.current();
+          } else {
+            setSoloPlaying(true);
+          }
           break;
         case 'pause':
-          if (isPlayingRef.current) handleTogglePlayRef.current();
+          if (activeRoomRef.current) {
+            if (isPlayingRef.current) handleTogglePlayRef.current();
+          } else {
+            suppressAudioPauseUntilRef.current = Date.now() + 600;
+            setSoloPlaying(false);
+          }
           break;
         case 'toggle':
           handleTogglePlayRef.current();
@@ -1679,10 +1759,21 @@ export default function App() {
     }
 
     safeSetHandler('play', () => {
-      if (!isPlaying && canControl) handleTogglePlay();
+      if (!canControlRef.current) return;
+      if (activeRoomRef.current) {
+        if (!isPlayingRef.current) handleTogglePlay();
+      } else {
+        setSoloPlaying(true);
+      }
     });
     safeSetHandler('pause', () => {
-      if (isPlaying && canControl) handleTogglePlay();
+      if (!canControlRef.current) return;
+      if (activeRoomRef.current) {
+        if (isPlayingRef.current) handleTogglePlay();
+      } else {
+        suppressAudioPauseUntilRef.current = Date.now() + 600;
+        setSoloPlaying(false);
+      }
     });
     safeSetHandler('previoustrack', () => {
       if (canControl) handlePrev();
@@ -2053,16 +2144,26 @@ export default function App() {
         </nav>
       </header>
 
-      {/* Autoplay unblock prompt when joining a playing room */}
-      {autoplayBlocked && activeRoom && (
+      {/* Autoplay unblock prompt when joining a playing room or if browser blocks unmuted start */}
+      {autoplayBlocked && (activeRoom || soloTrack) && (
         <div className="flex items-center justify-between gap-3 border-b border-line bg-accent-soft px-4 py-2.5 text-xs text-ink lg:px-8">
           <span className="flex items-center gap-2">
             <Volume2 size={14} className="text-accent" />
-            <span>Audio is playing live in {activeRoom.name}. Tap to listen in sync.</span>
+            <span>
+              {activeRoom
+                ? `Audio is playing live in ${activeRoom.name}. Tap to listen in sync.`
+                : 'Tap to start audio playback.'}
+            </span>
           </span>
           <button
             type="button"
-            onClick={handleResync}
+            onClick={() => {
+              if (activeRoom) {
+                handleResync();
+              } else if (audioRef.current) {
+                void audioRef.current.play().then(() => setAutoplayBlocked(false)).catch(() => {});
+              }
+            }}
             className="rounded-md bg-accent px-3 py-1 text-xs font-semibold text-white hover:bg-accent-hover whitespace-nowrap shrink-0"
           >
             Enable Audio
@@ -2211,7 +2312,7 @@ export default function App() {
                                 {group.tracks.length} {group.tracks.length === 1 ? 'song' : 'songs'}
                               </span>
                             </div>
-                            <div className="divide-y divide-line rounded-xl border border-line bg-panel/45">
+                            <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-panel/72 shadow-[0_12px_30px_-14px_rgba(15,23,42,0.14)] ring-1 ring-white/50 dark:bg-panel/65 dark:ring-white/6 dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)]">
                               {group.tracks.map((track) => (
                                 <TrackRow
                                   key={track.id}

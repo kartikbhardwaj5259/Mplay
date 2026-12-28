@@ -254,9 +254,6 @@ jobs:
           import android.graphics.Bitmap;
           import android.graphics.BitmapFactory;
           import android.graphics.drawable.Icon;
-          import android.media.AudioAttributes;
-          import android.media.AudioFocusRequest;
-          import android.media.AudioManager;
           import android.media.MediaMetadata;
           import android.media.session.MediaSession;
           import android.media.session.PlaybackState;
@@ -286,8 +283,6 @@ jobs:
               public static volatile boolean isServiceRunning = false;
 
               private MediaSession mediaSession;
-              private AudioManager audioManager;
-              private AudioFocusRequest audioFocusRequest;
               private PowerManager.WakeLock wakeLock;
               private WifiManager.WifiLock wifiLock;
               private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
@@ -302,7 +297,7 @@ jobs:
               private boolean currentIsPlaying = false;
               private long currentDurationMs = 0L;
               private long currentPositionMs = 0L;
-              private boolean pausedByFocusLoss = false;
+              private boolean isForegroundStarted = false;
 
               @Override
               public void onCreate() {{
@@ -310,18 +305,15 @@ jobs:
                   isServiceRunning = true;
                   createNotificationChannel();
 
-                  audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
                   mediaSession = new MediaSession(this, "MplayMediaSession");
                   mediaSession.setCallback(new MediaSession.Callback() {{
                       @Override
                       public void onPlay() {{
-                          pausedByFocusLoss = false;
                           MediaControlsPlugin.emitMediaAction("play", null);
                       }}
 
                       @Override
                       public void onPause() {{
-                          pausedByFocusLoss = false;
                           MediaControlsPlugin.emitMediaAction("pause", null);
                       }}
 
@@ -342,25 +334,30 @@ jobs:
 
                       @Override
                       public void onStop() {{
-                          pausedByFocusLoss = false;
                           MediaControlsPlugin.emitMediaAction("pause", null);
                       }}
                   }});
                   mediaSession.setActive(true);
 
-                  PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
-                  if (pm != null) {{
-                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mplay:PlaybackWakeLock");
-                      wakeLock.setReferenceCounted(false);
+                  try {{
+                      PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                      if (pm != null) {{
+                          wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mplay:PlaybackWakeLock");
+                          wakeLock.setReferenceCounted(false);
+                      }}
+                  }} catch (Exception ignored) {{
                   }}
 
-                  WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-                  if (wm != null) {{
-                      int mode = Build.VERSION.SDK_INT >= 29
-                          ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                          : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
-                      wifiLock = wm.createWifiLock(mode, "Mplay:PlaybackWifiLock");
-                      wifiLock.setReferenceCounted(false);
+                  try {{
+                      WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                      if (wm != null) {{
+                          int mode = Build.VERSION.SDK_INT >= 29
+                              ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                              : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                          wifiLock = wm.createWifiLock(mode, "Mplay:PlaybackWifiLock");
+                          wifiLock.setReferenceCounted(false);
+                      }}
+                  }} catch (Exception ignored) {{
                   }}
 
                   updateMediaSessionMetadata();
@@ -381,7 +378,6 @@ jobs:
                       return START_NOT_STICKY;
                   }}
                   if (ACTION_PLAY_PAUSE.equals(action)) {{
-                      pausedByFocusLoss = false;
                       MediaControlsPlugin.emitMediaAction(currentIsPlaying ? "pause" : "play", null);
                       return START_STICKY;
                   }}
@@ -439,63 +435,35 @@ jobs:
                   syncPlaybackLocks(currentIsPlaying);
                   updateMediaSessionMetadata();
                   updateMediaSessionState();
-                  promoteForeground(buildNotification());
+                  if (!isForegroundStarted) {{
+                      promoteForeground(buildNotification());
+                  }} else {{
+                      refreshNotification();
+                  }}
                   return START_STICKY;
               }}
 
               private void syncPlaybackLocks(boolean playing) {{
-                  if (playing) {{
-                      pausedByFocusLoss = false;
-                      requestAudioFocus();
-                      if (wakeLock != null && !wakeLock.isHeld()) {{
-                          wakeLock.acquire(4 * 60 * 60 * 1000L);
+                  // NOTE: System AudioFocus is managed directly by Chromium WebView's audio engine.
+                  // Holding a separate AudioFocusRequest here would cause WebView and this service
+                  // to steal focus from each other and immediately emit a false pause ~1s after play.
+                  try {{
+                      if (playing) {{
+                          if (wakeLock != null && !wakeLock.isHeld()) {{
+                              wakeLock.acquire(4 * 60 * 60 * 1000L);
+                          }}
+                          if (wifiLock != null && !wifiLock.isHeld()) {{
+                              wifiLock.acquire();
+                          }}
+                      }} else {{
+                          if (wakeLock != null && wakeLock.isHeld()) {{
+                              wakeLock.release();
+                          }}
+                          if (wifiLock != null && wifiLock.isHeld()) {{
+                              wifiLock.release();
+                          }}
                       }}
-                      if (wifiLock != null && !wifiLock.isHeld()) {{
-                          wifiLock.acquire();
-                      }}
-                  }} else {{
-                      if (wakeLock != null && wakeLock.isHeld()) {{
-                          wakeLock.release();
-                      }}
-                      if (wifiLock != null && wifiLock.isHeld()) {{
-                          wifiLock.release();
-                      }}
-                  }}
-              }}
-
-              private void requestAudioFocus() {{
-                  if (audioManager == null) return;
-                  if (audioFocusRequest == null) {{
-                      AudioAttributes attrs = new AudioAttributes.Builder()
-                          .setUsage(AudioAttributes.USAGE_MEDIA)
-                          .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                          .build();
-                      audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                          .setAudioAttributes(attrs)
-                          .setAcceptsDelayedFocusGain(true)
-                          .setOnAudioFocusChangeListener(this::handleAudioFocusChange)
-                          .build();
-                  }}
-                  audioManager.requestAudioFocus(audioFocusRequest);
-              }}
-
-              private void abandonAudioFocus() {{
-                  if (audioManager != null && audioFocusRequest != null) {{
-                      audioManager.abandonAudioFocusRequest(audioFocusRequest);
-                  }}
-              }}
-
-              private void handleAudioFocusChange(int focusChange) {{
-                  if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {{
-                      if (currentIsPlaying) {{
-                          pausedByFocusLoss = (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
-                          MediaControlsPlugin.emitMediaAction("pause", null);
-                      }}
-                  }} else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {{
-                      if (pausedByFocusLoss) {{
-                          pausedByFocusLoss = false;
-                          MediaControlsPlugin.emitMediaAction("play", null);
-                      }}
+                  }} catch (Exception ignored) {{
                   }}
               }}
 
@@ -625,6 +593,10 @@ jobs:
                               .setShowActionsInCompactView(0, 1, 2)
                       );
 
+                  if (Build.VERSION.SDK_INT >= 31) {{
+                      nb.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+                  }}
+
                   if (cachedArtwork != null && currentArtworkUrl.equals(cachedArtworkUrl)) {{
                       nb.setLargeIcon(cachedArtwork);
                   }}
@@ -633,14 +605,18 @@ jobs:
               }}
 
               private void promoteForeground(Notification notification) {{
-                  if (Build.VERSION.SDK_INT >= 29) {{
-                      startForeground(
-                          NOTIFICATION_ID,
-                          notification,
-                          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                      );
-                  }} else {{
-                      startForeground(NOTIFICATION_ID, notification);
+                  try {{
+                      if (Build.VERSION.SDK_INT >= 29) {{
+                          startForeground(
+                              NOTIFICATION_ID,
+                              notification,
+                              ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                          );
+                      }} else {{
+                          startForeground(NOTIFICATION_ID, notification);
+                      }}
+                      isForegroundStarted = true;
+                  }} catch (Exception ignored) {{
                   }}
               }}
 
@@ -670,8 +646,8 @@ jobs:
 
               private void stopPlaybackService() {{
                   currentIsPlaying = false;
+                  isForegroundStarted = false;
                   syncPlaybackLocks(false);
-                  abandonAudioFocus();
                   if (mediaSession != null) {{
                       mediaSession.setActive(false);
                   }}
@@ -690,8 +666,8 @@ jobs:
               @Override
               public void onDestroy() {{
                   isServiceRunning = false;
+                  isForegroundStarted = false;
                   syncPlaybackLocks(false);
-                  abandonAudioFocus();
                   if (mediaSession != null) {{
                       mediaSession.setActive(false);
                       mediaSession.release();
@@ -739,18 +715,21 @@ jobs:
 
               @PluginMethod
               public void updateState(PluginCall call) {{
-                  Intent intent = new Intent(getContext(), MediaPlaybackService.class);
-                  intent.setAction(MediaPlaybackService.ACTION_UPDATE);
-                  intent.putExtra("title", call.getString("title", "Mplay"));
-                  intent.putExtra("artist", call.getString("artist", "Unknown Artist"));
-                  intent.putExtra("album", call.getString("album", "Mplay"));
-                  intent.putExtra("artworkUrl", call.getString("artworkUrl", ""));
-                  intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
-                  Double dur = call.getDouble("durationSec", 0.0);
-                  Double pos = call.getDouble("positionSec", 0.0);
-                  intent.putExtra("durationSec", dur != null ? dur : 0.0);
-                  intent.putExtra("positionSec", pos != null ? pos : 0.0);
-                  ContextCompat.startForegroundService(getContext(), intent);
+                  try {{
+                      Intent intent = new Intent(getContext(), MediaPlaybackService.class);
+                      intent.setAction(MediaPlaybackService.ACTION_UPDATE);
+                      intent.putExtra("title", call.getString("title", "Mplay"));
+                      intent.putExtra("artist", call.getString("artist", "Unknown Artist"));
+                      intent.putExtra("album", call.getString("album", "Mplay"));
+                      intent.putExtra("artworkUrl", call.getString("artworkUrl", ""));
+                      intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+                      Double dur = call.getDouble("durationSec", 0.0);
+                      Double pos = call.getDouble("positionSec", 0.0);
+                      intent.putExtra("durationSec", dur != null ? dur : 0.0);
+                      intent.putExtra("positionSec", pos != null ? pos : 0.0);
+                      ContextCompat.startForegroundService(getContext(), intent);
+                  }} catch (Exception ignored) {{
+                  }}
                   call.resolve();
               }}
 
@@ -760,14 +739,17 @@ jobs:
                       call.resolve();
                       return;
                   }}
-                  Intent intent = new Intent(getContext(), MediaPlaybackService.class);
-                  intent.setAction(MediaPlaybackService.ACTION_POSITION);
-                  intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
-                  Double dur = call.getDouble("durationSec", 0.0);
-                  Double pos = call.getDouble("positionSec", 0.0);
-                  intent.putExtra("durationSec", dur != null ? dur : 0.0);
-                  intent.putExtra("positionSec", pos != null ? pos : 0.0);
-                  getContext().startService(intent);
+                  try {{
+                      Intent intent = new Intent(getContext(), MediaPlaybackService.class);
+                      intent.setAction(MediaPlaybackService.ACTION_POSITION);
+                      intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+                      Double dur = call.getDouble("durationSec", 0.0);
+                      Double pos = call.getDouble("positionSec", 0.0);
+                      intent.putExtra("durationSec", dur != null ? dur : 0.0);
+                      intent.putExtra("positionSec", pos != null ? pos : 0.0);
+                      getContext().startService(intent);
+                  }} catch (Exception ignored) {{
+                  }}
                   call.resolve();
               }}
 

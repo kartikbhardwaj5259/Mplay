@@ -139,10 +139,10 @@ export const GenreShelf = memo(function GenreShelf({
               onClick={() => handleSelect(genre.id)}
               aria-pressed={isActive}
               title={cardTitle}
-              className={`group relative flex h-[104px] flex-col justify-between overflow-hidden rounded-xl border p-3.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-accent sm:h-[116px] ${
+              className={`group relative flex h-[106px] flex-col justify-between overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_18px_38px_-12px_rgba(15,23,42,0.34)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-accent sm:h-[118px] ${
                 isActive
-                  ? 'border-accent ring-2 ring-accent/40 shadow-md'
-                  : 'border-line hover:border-line-strong'
+                  ? 'border-accent ring-2 ring-accent/45 shadow-[0_16px_34px_-10px_rgba(15,23,42,0.36)]'
+                  : 'border-white/45 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.24)] ring-1 ring-black/5 hover:border-white/75 dark:border-white/15 dark:shadow-[0_12px_28px_-10px_rgba(0,0,0,0.6)]'
               }`}
             >
               {/* Color gradient base */}

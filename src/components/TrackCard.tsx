@@ -130,8 +130,8 @@ export const TrackCard = memo(function TrackCard({
       }`}
     >
       <div
-        className={`relative aspect-square w-full overflow-hidden border border-line bg-surface shadow-xs transition-shadow duration-200 group-hover:shadow-md ${
-          isMid ? 'rounded-2xl' : 'rounded-lg'
+        className={`relative aspect-square w-full overflow-hidden border border-line-strong/70 bg-surface shadow-[0_14px_32px_-12px_rgba(15,23,42,0.28)] ring-1 ring-white/40 transition-all duration-200 group-hover:shadow-[0_20px_42px_-12px_rgba(15,23,42,0.38)] dark:ring-white/10 dark:shadow-[0_16px_36px_-10px_rgba(0,0,0,0.65)] ${
+          isMid ? 'rounded-2xl' : 'rounded-xl'
         }`}
       >
         <CoverArt
