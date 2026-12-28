@@ -1,0 +1,8 @@
+{
+  "name": "Mplay",
+  "description": "Stream any music in real-time with friends, chat while listening, and like or download your favorite tracks.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,245 @@
+name: Build Android APK & Publish Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to publish (e.g. v1.0.0)'
+        required: false
+        default: 'v1.0.0'
+        type: string
+      api_base_url:
+        description: 'Backend server URL for Mplay API & WebSocket (leave empty to use default)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    name: Compile Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Android SDK & accept licenses
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Run unit tests, type check, and web build
+        env:
+          VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.API_BASE_URL || secrets.API_BASE_URL || 'https://ais-pre-sr3mhr56kh3j35st6fp5tq-961918699738.asia-southeast1.run.app' }}
+        run: |
+          npx tsx --test src/lib/*.test.ts
+          npm run lint
+          npm run build
+
+      - name: Determine release tag & publishing mode
+        id: release_meta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          SHOULD_PUBLISH="false"
+          TAG="v1.0.0"
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="${INPUT_TAG:-v1.0.0}"
+            SHOULD_PUBLISH="true"
+          elif [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+            SHOULD_PUBLISH="true"
+          else
+            if ! gh release view v1.0.0 >/dev/null 2>&1; then
+              TAG="v1.0.0"
+              SHOULD_PUBLISH="true"
+            else
+              TAG="v1.0.0-build.${RUN_NUMBER}"
+            fi
+          fi
+
+          VERSION_NAME="${TAG#v}"
+          VERSION_NAME="${VERSION_NAME%%-*}"
+          if [ -z "$VERSION_NAME" ]; then
+            VERSION_NAME="1.0.0"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "should_publish=${SHOULD_PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=Mplay-${TAG}.apk" >> "$GITHUB_OUTPUT"
+
+      - name: Initialize & sync Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+          chmod +x android/gradlew
+
+      - name: Configure Android manifest, Gradle memory, and version metadata
+        env:
+          APP_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
+          APP_VERSION_CODE: ${{ github.run_number }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          # 1. Tune gradle.properties for fast, OOM-free R8 release builds
+          gp = Path("android/gradle.properties")
+          if gp.exists():
+              text = gp.read_text(encoding="utf-8")
+              if "org.gradle.jvmargs=" in text:
+                  text = re.sub(r"org\.gradle\.jvmargs=.*", "org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8", text)
+              else:
+                  text += "\norg.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\n"
+              if "org.gradle.parallel=" not in text:
+                  text += "org.gradle.parallel=true\n"
+              if "org.gradle.caching=" not in text:
+                  text += "org.gradle.caching=true\n"
+              gp.write_text(text, encoding="utf-8")
+
+          # 2. Ensure permissions and hardware acceleration in AndroidManifest.xml
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              mtext = manifest.read_text(encoding="utf-8")
+              perms = [
+                  "android.permission.INTERNET",
+                  "android.permission.ACCESS_NETWORK_STATE",
+                  "android.permission.WAKE_LOCK",
+              ]
+              missing = [f'    <uses-permission android:name="{p}" />' for p in perms if p not in mtext]
+              if missing and "<application" in mtext:
+                  mtext = mtext.replace("<application", "\n".join(missing) + "\n\n    <application", 1)
+              if "android:hardwareAccelerated=" not in mtext and "<application" in mtext:
+                  mtext = mtext.replace("<application", '<application android:hardwareAccelerated="true"', 1)
+              manifest.write_text(mtext, encoding="utf-8")
+
+          # 3. Stamp versionCode & versionName on app/build.gradle
+          bg = Path("android/app/build.gradle")
+          if bg.exists():
+              btext = bg.read_text(encoding="utf-8")
+              vcode = os.environ.get("APP_VERSION_CODE", "1")
+              vname = os.environ.get("APP_VERSION_NAME", "1.0.0")
+              btext = re.sub(r"versionCode\s+\d+", f"versionCode {vcode}", btext, count=1)
+              btext = re.sub(r'versionName\s+"[^"]*"', f'versionName "{vname}"', btext, count=1)
+              bg.write_text(btext, encoding="utf-8")
+          PY
+
+      - name: Compile signed Android release APK
+        id: gradle_build
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          APK_NAME: ${{ steps.release_meta.outputs.apk_name }}
+        run: |
+          cd android
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > app/release.jks
+            SIGN_MODE="custom-release-keystore"
+          else
+            KEYSTORE_PASS="mplayReleaseKey1!"
+            KEY_ALIAS="mplay"
+            KEY_PASS="mplayReleaseKey1!"
+            keytool -genkeypair -v \
+              -keystore app/release.jks \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$KEYSTORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=Mplay, OU=Mobile, O=Mplay, L=Global, S=Global, C=US"
+            SIGN_MODE="ci-release-keystore"
+          fi
+
+          ./gradlew assembleRelease --no-daemon \
+            -Pandroid.injected.signing.store.file="$(pwd)/app/release.jks" \
+            -Pandroid.injected.signing.store.password="$KEYSTORE_PASS" \
+            -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$KEY_PASS"
+
+          APK_OUT="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "$APK_OUT" ]; then
+            echo "Release APK was not generated at $APK_OUT" >&2
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK_OUT"
+          fi
+
+          cp "$APK_OUT" "../${APK_NAME}"
+          rm -f app/release.jks
+          echo "signed=${SIGN_MODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.release_meta.outputs.apk_name }}
+          path: ${{ steps.release_meta.outputs.apk_name }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: steps.release_meta.outputs.should_publish == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release_meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: Mplay ${{ steps.release_meta.outputs.tag }}
+          generate_release_notes: true
+          make_latest: true
+          body: |
+            Release **${{ steps.release_meta.outputs.tag }}** of **Mplay** for Android, compiled automatically via GitHub Actions.
+
+            ### Install on Android
+            1. Download `${{ steps.release_meta.outputs.apk_name }}` from the Assets section below.
+            2. Open the APK file on your Android device and allow installing apps from your browser/Files app if prompted.
+            3. Launch **Mplay** and enjoy smooth, full-screen liquid glass playback.
+
+            - Build type: `Release` (R8 optimized & hardware accelerated)
+            - Signing mode: `${{ steps.gradle_build.outputs.signed }}`
+          files: |
+            ${{ steps.release_meta.outputs.apk_name }}
