@@ -36,12 +36,45 @@ export function upgradeYouTubeThumb(rawUrl?: string | null, fallbackUrl = ''): s
       return fallbackUrl;
     }
     const str = parsed.toString();
-    if (parsed.hostname.endsWith('googleusercontent.com') && /=w\d+-h\d+/.test(str)) {
-      return str.replace(/=w\d+-h\d+[^&]*/i, '=w544-h544-l90-rj');
+    const host = parsed.hostname.toLowerCase();
+    if (host.endsWith('googleusercontent.com') || host === 'yt3.ggpht.com') {
+      if (/=w\d+-h\d+/i.test(str)) {
+        return str.replace(/=w\d+-h\d+[^&]*/i, '=w1200-h1200-l95-rj');
+      }
+      if (/=s\d+/i.test(str)) {
+        return str.replace(/=s\d+[^&]*/i, '=s1200-l95-rj');
+      }
+    }
+    if ((host === 'i.ytimg.com' || host === 'img.youtube.com') && /\/(mq|hq)default\.jpg/i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/\/(mq|hq)default\.jpg/i, '/sddefault.jpg');
+      parsed.search = '';
+      return parsed.toString();
     }
     return str;
   } catch {
     return fallbackUrl;
+  }
+}
+
+export function getNextYouTubeThumbFallback(currentUrl?: string | null): string | null {
+  if (!currentUrl || typeof currentUrl !== 'string') return null;
+  try {
+    const parsed = new URL(currentUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== 'i.ytimg.com' && host !== 'img.youtube.com') {
+      return null;
+    }
+    if (/\/maxresdefault\.jpg/i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/\/maxresdefault\.jpg/i, '/sddefault.jpg');
+      return parsed.toString();
+    }
+    if (/\/sddefault\.jpg/i.test(parsed.pathname)) {
+      parsed.pathname = parsed.pathname.replace(/\/sddefault\.jpg/i, '/hqdefault.jpg');
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -50,35 +83,128 @@ export function cleanText(value: unknown, maxLen: number): string {
   return value.replace(/\0/g, '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 }
 
-export function getYouTubeGenreQuery(genre: string): string {
+const COMPILATION_TITLE_RE =
+  /\b(jukebox|non[- ]?stop|full\s+album|megamix|back\s+to\s+back|super\s*hit\s+songs|best\s+of\s+.*songs|\d+\s+hours?)\b/i;
+
+export function isCompilationTitle(title: string): boolean {
+  return COMPILATION_TITLE_RE.test(title);
+}
+
+export function getYouTubeGenreQueries(genre: string): string[] {
   const normalized = genre.trim().toLowerCase();
-  const map: Record<string, string> = {
-    'all genres': 'top trending hindi bollywood songs india official audio',
-    bollywood: 'latest bollywood hit songs 2025 official audio',
-    punjabi: 'trending punjabi hit songs official audio',
-    'hindi pop': 'trending hindi indie pop songs official audio',
-    tamil: 'latest tamil hit songs official audio',
-    telugu: 'latest telugu hit songs official audio',
-    'lo-fi': 'hindi lofi chill bollywood songs slow reverb',
-    'hip-hop/desi': 'indian hip hop desi rap songs official audio',
-    'hip-hop/rap': 'indian hip hop desi rap songs official audio',
-    sufi: 'best sufi qawwali hindi songs official audio',
-    '90s bollywood': 'best 90s bollywood romantic hit songs audio',
-    ghazal: 'classic hindi ghazal songs jagjit singh audio',
-    devotional: 'popular hindi bhajan devotional songs audio',
-    electronic: 'indian electronic remix bollywood dj songs audio',
-    classical: 'indian classical music sitar flute instrumental',
-    pop: 'trending indian pop hindi songs official audio',
-    rock: 'best indian rock hindi band songs audio',
-    jazz: 'indian fusion jazz instrumental music',
-    'r&b/soul': 'hindi soul romantic acoustic songs audio',
-    alternative: 'indian indie alternative hindi songs audio',
-    ambient: 'indian flute ambient chill instrumental music',
-    house: 'bollywood deep house remix music audio',
-    latin: 'top latin music hits official audio',
-    world: 'trending indian music hits official audio',
+  const map: Record<string, string[]> = {
+    'all genres': [
+      'Arijit Singh Pritam Hindi hit songs',
+      'trending Hindi Bollywood top chart songs',
+      'Anirudh Vishal Mishra latest Hindi songs',
+      'Pritam Sachin Jigar popular Bollywood tracks',
+    ],
+    bollywood: [
+      'Arijit Singh Shreya Ghoshal Bollywood romantic songs',
+      'latest Hindi movie hit songs Pritam',
+      'Bollywood blockbuster songs Vishal Shekhar',
+    ],
+    punjabi: [
+      'Diljit Dosanjh Karan Aujla Punjabi hit songs',
+      'AP Dhillon Shubh trending Punjabi songs',
+      'Sidhu Moose Wala Harrdy Sandhu Punjabi tracks',
+    ],
+    'hindi pop': [
+      'Anuv Jain Prateek Kuhad Hindi indie pop',
+      'King Zaeden Darshan Raval Hindi pop hits',
+      'trending Indian indie pop acoustic songs',
+    ],
+    tamil: [
+      'Anirudh Ravichander Tamil hit songs',
+      'AR Rahman Tamil blockbuster songs',
+      'Yuvan Shankar Raja latest Tamil tracks',
+    ],
+    telugu: [
+      'Devi Sri Prasad Thaman S Telugu hit songs',
+      'Anirudh Telugu movie blockbuster songs',
+      'Sid Sriram Telugu melody hits',
+    ],
+    'lo-fi': [
+      'Hindi lofi chill aesthetic remix songs',
+      'slowed reverb Bollywood lofi songs',
+      'Indian chill acoustic midnight lofi tracks',
+    ],
+    'hip-hop/desi': [
+      'Divine Raftaar KR$NA Indian hip hop',
+      'Hanumankind Seedhe Maut desi rap songs',
+      'King Emiway Bantai Indian rap hits',
+    ],
+    'hip-hop/rap': [
+      'Divine Raftaar KR$NA Indian hip hop',
+      'Hanumankind Seedhe Maut desi rap songs',
+    ],
+    sufi: [
+      'Rahat Fateh Ali Khan Sufi songs',
+      'Nusrat Fateh Ali Khan Qawwali hits',
+      'A.R. Rahman Kun Faya Kun Sufi songs',
+    ],
+    '90s bollywood': [
+      'Kumar Sanu Alka Yagnik 90s Bollywood hits',
+      'Udit Narayan Sonu Nigam 90s romantic songs',
+      'AR Rahman Lata Mangeshkar 90s classics',
+    ],
+    ghazal: [
+      'Jagjit Singh classic Hindi ghazals',
+      'Pankaj Udhas Ghulam Ali ghazal songs',
+    ],
+    devotional: [
+      'Jubin Nautiyal Hindi devotional bhajan songs',
+      'Hariharan Shankar Mahadevan Shiv Krishna bhajan',
+    ],
+    electronic: [
+      'Nucleya Ritviz Indian electronic dance music',
+      'KSHMR Indian EDM dance tracks',
+    ],
+    classical: [
+      'Pandit Ravi Shankar Zakir Hussain Indian classical',
+      'Hariprasad Chaurasia flute instrumental classical',
+    ],
+    pop: [
+      'trending global pop songs Weeknd Dua Lipa',
+      'Indian pop hits Armaan Malik Jonita Gandhi',
+    ],
+    rock: [
+      'Local Train Parvaaz Indian indie rock songs',
+      'Agnee Euphoria Indian rock band tracks',
+    ],
+    jazz: [
+      'Indian fusion jazz instrumental music',
+      'smooth midnight jazz instrumental tracks',
+    ],
+    'r&b/soul': [
+      'Hindi soul romantic acoustic songs',
+      'modern R&B soul hits Weeknd SZA',
+    ],
+    alternative: [
+      'Peter Cat Recording Co Lifafa Indian indie',
+      'indian indie alternative hindi songs',
+    ],
+    ambient: [
+      'indian flute ambient chill instrumental music',
+      'peaceful ambient meditation instrumental',
+    ],
+    house: [
+      'melodic deep house electronic dance tracks',
+      'bollywood deep house remix tracks',
+    ],
+    latin: ['top latin pop reggaeton hit songs'],
+    world: ['trending Indian global fusion songs'],
   };
-  return map[normalized] || `trending ${genre.trim()} indian songs official audio`;
+  return (
+    map[normalized] || [
+      `${genre.trim()} trending hit songs`,
+      `best ${genre.trim()} popular tracks`,
+    ]
+  );
+}
+
+export function getYouTubeGenreQuery(genre: string): string {
+  return getYouTubeGenreQueries(genre)[0];
 }
 
 export function buildYouTubeTrack(params: {
@@ -130,8 +256,22 @@ interface TextRun {
 interface YTMusicItem {
   musicResponsiveListItemRenderer?: {
     playlistItemData?: { videoId?: string };
+    overlay?: {
+      musicItemThumbnailOverlayRenderer?: {
+        content?: {
+          musicPlayButtonRenderer?: {
+            playNavigationEndpoint?: { watchEndpoint?: { videoId?: string } };
+          };
+        };
+      };
+    };
     flexColumns?: Array<{
       musicResponsiveListItemFlexColumnRenderer?: {
+        text?: { runs?: TextRun[] };
+      };
+    }>;
+    fixedColumns?: Array<{
+      musicResponsiveListItemFixedColumnRenderer?: {
         text?: { runs?: TextRun[] };
       };
     }>;
@@ -139,6 +279,17 @@ interface YTMusicItem {
       musicThumbnailRenderer?: {
         thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> };
       };
+    };
+  };
+}
+
+interface YTMusicCardShelf {
+  title?: { runs?: Array<TextRun & { navigationEndpoint?: { watchEndpoint?: { videoId?: string } } }> };
+  subtitle?: { runs?: TextRun[] };
+  onTap?: { watchEndpoint?: { videoId?: string } };
+  thumbnail?: {
+    musicThumbnailRenderer?: {
+      thumbnail?: { thumbnails?: Array<{ url?: string; width?: number }> };
     };
   };
 }
@@ -151,6 +302,7 @@ interface YTMusicPayload {
           content?: {
             sectionListRenderer?: {
               contents?: Array<{
+                musicCardShelfRenderer?: YTMusicCardShelf;
                 musicShelfRenderer?: {
                   contents?: YTMusicItem[];
                 };
@@ -161,6 +313,69 @@ interface YTMusicPayload {
       }>;
     };
   };
+}
+
+function parseMetaPartsToSongFields(metaParts: string[]): {
+  durationSec: number;
+  artist: string;
+  album?: string;
+  isNonSongVideo: boolean;
+} {
+  let durationSec = 0;
+  let isNonSongVideo = false;
+  const textParts: string[] = [];
+
+  for (const part of metaParts) {
+    if (/^video$/i.test(part)) {
+      isNonSongVideo = true;
+      continue;
+    }
+    const parsedDur = parseDurationText(part);
+    if (parsedDur > 0 && durationSec === 0) {
+      durationSec = parsedDur;
+    } else if (!/^\d+(\.\d+)?[KMB]?\s+(views?|plays?)$/i.test(part)) {
+      textParts.push(part);
+    }
+  }
+
+  const cleanedMeta = textParts.filter(
+    (p) => !/^(song|video|single|ep|episode|podcast)$/i.test(p)
+  );
+  const artist = cleanedMeta[0] || 'YouTube Music';
+  const album = cleanedMeta.length >= 2 ? cleanedMeta[cleanedMeta.length - 1] : undefined;
+  return { durationSec, artist, album, isNonSongVideo };
+}
+
+export function extractYouTubeMusicSearchJson(html: string): unknown | null {
+  if (!html || typeof html !== 'string') return null;
+  const idx = html.indexOf("path: '\\/search'");
+  if (idx < 0) return null;
+  const startData = html.indexOf("data: '", idx);
+  if (startData < 0) return null;
+  const endData = html.indexOf("'});", startData);
+  if (endData <= startData) return null;
+
+  try {
+    const rawHex = html.slice(startData + 7, endData);
+    const decoded = rawHex
+      .replace(/\\x([0-9a-fA-F]{2})/g, (_, h: string) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/\\'/g, "'")
+      .replace(/\\\\/g, '\\');
+    return JSON.parse(decoded);
+  } catch {
+    return null;
+  }
+}
+
+export function extractYouTubeWebInitialData(html: string): unknown | null {
+  if (!html || typeof html !== 'string') return null;
+  const match = html.match(/var ytInitialData = (\{.*?\});<\/script>/);
+  if (!match?.[1]) return null;
+  try {
+    return JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
 }
 
 export function parseYouTubeMusicSongs(
@@ -176,41 +391,69 @@ export function parseYouTubeMusicSongs(
 
   const tracks: Track[] = [];
   const seen = new Set<string>();
+  const resolvedGenre = defaultGenre === 'All Genres' ? 'Music' : defaultGenre;
 
   for (const section of sections) {
+    // Include Top Result Song card when present
+    const card = section?.musicCardShelfRenderer;
+    if (card && tracks.length < limit) {
+      const cardVid =
+        card.onTap?.watchEndpoint?.videoId ||
+        card.title?.runs?.find((r) => r.navigationEndpoint?.watchEndpoint?.videoId)
+          ?.navigationEndpoint?.watchEndpoint?.videoId;
+      const cardTitle = (card.title?.runs || []).map((r) => r.text || '').join('').trim();
+      const subtitleParts = (card.subtitle?.runs || [])
+        .map((r) => (r.text || '').trim())
+        .filter((t) => t && t !== '•' && t !== '·');
+      const { durationSec, artist, album } = parseMetaPartsToSongFields(subtitleParts);
+      if (isValidYouTubeId(cardVid) && !seen.has(cardVid) && cardTitle && durationSec <= 660) {
+        const thumbs = card.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+        const bestThumb =
+          thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${cardVid}/hqdefault.jpg`;
+        const track = buildYouTubeTrack({
+          videoId: cardVid,
+          title: cardTitle,
+          artist,
+          album,
+          genre: resolvedGenre,
+          durationSec,
+          artworkUrl: bestThumb,
+          fallbackCover: fallbackCoverForGenre(defaultGenre),
+        });
+        if (track) {
+          seen.add(cardVid);
+          tracks.push(track);
+        }
+      }
+    }
+
     const items = section?.musicShelfRenderer?.contents || [];
     for (const item of items) {
       if (tracks.length >= limit) return tracks;
       const renderer = item?.musicResponsiveListItemRenderer;
-      const videoId = renderer?.playlistItemData?.videoId;
+      const videoId =
+        renderer?.playlistItemData?.videoId ||
+        renderer?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+          ?.playNavigationEndpoint?.watchEndpoint?.videoId;
       if (!isValidYouTubeId(videoId) || seen.has(videoId)) continue;
 
       const titleRuns = renderer?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
       const title = titleRuns.map((r) => r.text || '').join('').trim();
-      if (!title) continue;
+      if (!title || isCompilationTitle(title)) continue;
 
       const metaRuns = renderer?.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [];
       const metaParts = metaRuns
         .map((r) => (r.text || '').trim())
         .filter((t) => t && t !== '•' && t !== '·');
 
-      let durationSec = 0;
-      const textParts: string[] = [];
-      for (const part of metaParts) {
-        const parsedDur = parseDurationText(part);
-        if (parsedDur > 0 && durationSec === 0) {
-          durationSec = parsedDur;
-        } else if (!/^\d+(\.\d+)?[KMB]?\s+(views?|plays?)$/i.test(part)) {
-          textParts.push(part);
-        }
-      }
+      const fixedDurText =
+        renderer?.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.[0]?.text;
+      if (fixedDurText) metaParts.push(fixedDurText.trim());
 
-      // Skip "Song" / "Video" prefix tokens if present
-      const cleanedMeta = textParts.filter(
-        (p) => !/^(song|video|single|ep|episode|podcast)$/i.test(p)
-      );
-      const artist = cleanedMeta[0] || 'YouTube Music';
-      const album = cleanedMeta.length >= 2 ? cleanedMeta[cleanedMeta.length - 1] : undefined;
+      const { durationSec, artist, album, isNonSongVideo } = parseMetaPartsToSongFields(metaParts);
+
+      // Skip long DJ megamixes / full album jukeboxes (> 11 min) and undated video clips
+      if (durationSec > 660 || (isNonSongVideo && durationSec === 0)) continue;
 
       const thumbs = renderer?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
       const bestThumb = thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
@@ -220,7 +463,7 @@ export function parseYouTubeMusicSongs(
         title,
         artist,
         album,
-        genre: defaultGenre === 'All Genres' ? 'Music' : defaultGenre,
+        genre: resolvedGenre,
         durationSec,
         artworkUrl: bestThumb,
         fallbackCover: fallbackCoverForGenre(defaultGenre),
@@ -233,6 +476,77 @@ export function parseYouTubeMusicSongs(
     }
   }
 
+  return tracks;
+}
+
+export function parseYouTubeMusicBrowsePlaylist(
+  payload: unknown,
+  defaultGenre: string,
+  fallbackCoverForGenre: (genre: string) => string,
+  limit = 24
+): Track[] {
+  const tracks: Track[] = [];
+  const seen = new Set<string>();
+  const resolvedGenre = defaultGenre === 'All Genres' ? 'Music' : defaultGenre;
+
+  function walk(node: unknown): void {
+    if (!node || typeof node !== 'object' || tracks.length >= limit) return;
+    const obj = node as Record<string, unknown>;
+    if (obj.musicResponsiveListItemRenderer && typeof obj.musicResponsiveListItemRenderer === 'object') {
+      const renderer = obj.musicResponsiveListItemRenderer as YTMusicItem['musicResponsiveListItemRenderer'];
+      const videoId =
+        renderer?.playlistItemData?.videoId ||
+        renderer?.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+          ?.playNavigationEndpoint?.watchEndpoint?.videoId;
+      if (isValidYouTubeId(videoId) && !seen.has(videoId)) {
+        const title = (renderer?.flexColumns?.[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || [])
+          .map((r) => r.text || '')
+          .join('')
+          .trim();
+        const metaParts = (
+          renderer?.flexColumns?.[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs || []
+        )
+          .map((r) => (r.text || '').trim())
+          .filter((t) => t && t !== '•' && t !== '·');
+        const fixedDur =
+          renderer?.fixedColumns?.[0]?.musicResponsiveListItemFixedColumnRenderer?.text?.runs?.[0]?.text;
+        if (fixedDur) metaParts.push(fixedDur.trim());
+        const { durationSec, artist, album } = parseMetaPartsToSongFields(metaParts);
+        if (title && durationSec <= 660) {
+          const thumbs = renderer?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails || [];
+          const bestThumb =
+            thumbs[thumbs.length - 1]?.url || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+          const track = buildYouTubeTrack({
+            videoId,
+            title,
+            artist,
+            album,
+            genre: resolvedGenre,
+            durationSec,
+            artworkUrl: bestThumb,
+            fallbackCover: fallbackCoverForGenre(defaultGenre),
+          });
+          if (track) {
+            seen.add(videoId);
+            tracks.push(track);
+          }
+        }
+      }
+    }
+    if (Array.isArray(node)) {
+      for (const child of node) {
+        if (tracks.length >= limit) break;
+        walk(child);
+      }
+    } else {
+      for (const val of Object.values(obj)) {
+        if (tracks.length >= limit) break;
+        walk(val);
+      }
+    }
+  }
+
+  walk(payload);
   return tracks;
 }
 
@@ -286,6 +600,7 @@ export function parseYouTubeWebVideos(
       if (durationSec <= 0 || durationSec > 1200) continue;
 
       const title = (v.title?.runs || []).map((r) => r.text || '').join('').trim();
+      if (!title || isCompilationTitle(title)) continue;
       const artist = (v.ownerText?.runs || v.longBylineText?.runs || [])
         .map((r) => r.text || '')
         .join('')

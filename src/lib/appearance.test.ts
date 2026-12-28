@@ -7,6 +7,7 @@ import {
 } from './appearance';
 
 test('normalizeAppearanceSettings falls back to defaults for invalid or partial input', () => {
+  assert.equal(DEFAULT_APPEARANCE_SETTINGS.artworkLayout, 'framed');
   assert.deepEqual(normalizeAppearanceSettings(null), DEFAULT_APPEARANCE_SETTINGS);
   assert.deepEqual(
     normalizeAppearanceSettings({

@@ -13,13 +13,14 @@ export interface AppearanceSettings {
 
 export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   glassIntensity: 'balanced',
-  artworkLayout: 'fullscreen',
+  artworkLayout: 'framed',
   density: 'comfortable',
   fontScale: 'default',
   reducedMotion: false,
 };
 
-const STORAGE_KEY = 'soundroom_appearance_v1';
+const STORAGE_KEY = 'soundroom_appearance_v2';
+const LEGACY_STORAGE_KEY = 'soundroom_appearance_v1';
 
 const VALID_GLASS: ReadonlySet<string> = new Set(['clear', 'balanced', 'frosted']);
 const VALID_ARTWORK: ReadonlySet<string> = new Set(['fullscreen', 'framed']);
@@ -58,8 +59,15 @@ export function normalizeAppearanceSettings(raw: unknown): AppearanceSettings {
 export function loadAppearanceSettings(): AppearanceSettings {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_APPEARANCE_SETTINGS };
-    return normalizeAppearanceSettings(JSON.parse(raw));
+    if (raw) {
+      return normalizeAppearanceSettings(JSON.parse(raw));
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacyRaw) {
+      const migrated = normalizeAppearanceSettings(JSON.parse(legacyRaw));
+      return { ...migrated, artworkLayout: DEFAULT_APPEARANCE_SETTINGS.artworkLayout };
+    }
+    return { ...DEFAULT_APPEARANCE_SETTINGS };
   } catch {
     return { ...DEFAULT_APPEARANCE_SETTINGS };
   }

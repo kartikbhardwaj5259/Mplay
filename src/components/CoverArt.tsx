@@ -1,12 +1,15 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import { Disc3 } from 'lucide-react';
 import { COVER_JAZZ } from '../lib/format';
+import { getNextYouTubeThumbFallback } from '../lib/youtube';
 
 interface CoverArtProps {
   src: string;
   alt: string;
   className?: string;
   iconSize?: number;
+  loading?: 'lazy' | 'eager';
+  fetchPriority?: 'high' | 'auto' | 'low';
 }
 
 export const CoverArt = memo(function CoverArt({
@@ -14,19 +17,36 @@ export const CoverArt = memo(function CoverArt({
   alt,
   className = '',
   iconSize = 20,
+  loading = 'lazy',
+  fetchPriority = 'auto',
 }: CoverArtProps) {
+  const [activeSrc, setActiveSrc] = useState(src);
   const [failed, setFailed] = useState(false);
   const imgRef = useRef<HTMLImageElement | null>(null);
-  const needsEdgeCrop = src === COVER_JAZZ;
+  const needsEdgeCrop = activeSrc === COVER_JAZZ;
+
+  const handleImageError = () => {
+    const nextFallback = getNextYouTubeThumbFallback(activeSrc);
+    if (nextFallback && nextFallback !== activeSrc) {
+      setActiveSrc(nextFallback);
+      return;
+    }
+    setFailed(true);
+  };
 
   useEffect(() => {
+    setActiveSrc(src);
     setFailed(false);
-    if (imgRef.current?.complete && imgRef.current.naturalWidth === 0 && src) {
-      setFailed(true);
-    }
   }, [src]);
 
-  if (!src || failed) {
+  useEffect(() => {
+    if (imgRef.current?.complete && imgRef.current.naturalWidth === 0 && activeSrc) {
+      handleImageError();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeSrc]);
+
+  if (!activeSrc || failed) {
     return (
       <div
         className={`relative flex items-center justify-center overflow-hidden bg-surface text-ink-subtle ${className}`}
@@ -45,12 +65,13 @@ export const CoverArt = memo(function CoverArt({
     <div className={`relative overflow-hidden bg-surface ${className}`}>
       <img
         ref={imgRef}
-        src={src}
+        src={activeSrc}
         alt={alt}
         referrerPolicy="no-referrer"
-        loading="lazy"
+        loading={loading}
+        fetchPriority={fetchPriority}
         decoding="async"
-        onError={() => setFailed(true)}
+        onError={handleImageError}
         className={`h-full w-full object-cover ${needsEdgeCrop ? 'scale-[1.12]' : ''}`}
       />
     </div>

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  extractYouTubeMusicSearchJson,
+  extractYouTubeWebInitialData,
   formatTrackQualityLabel,
+  getNextYouTubeThumbFallback,
   getYouTubeGenreQuery,
   isValidYouTubeId,
   parseDurationText,
+  parseYouTubeMusicBrowsePlaylist,
   parseYouTubeMusicSongs,
   parseYouTubeWebVideos,
   upgradeYouTubeThumb,
@@ -31,7 +35,11 @@ test('upgradeYouTubeThumb upgrades allowed googleusercontent hosts and blocks un
     'https://yt3.googleusercontent.com/abc123=w120-h120-l90-rj';
   assert.equal(
     upgradeYouTubeThumb(input, '/fallback.jpg'),
-    'https://yt3.googleusercontent.com/abc123=w544-h544-l90-rj'
+    'https://yt3.googleusercontent.com/abc123=w1200-h1200-l95-rj'
+  );
+  assert.equal(
+    upgradeYouTubeThumb('https://i.ytimg.com/vi/abc12345678/hqdefault.jpg?sqp=-oaymwEW&rs=XYZ', '/fallback.jpg'),
+    'https://i.ytimg.com/vi/abc12345678/sddefault.jpg'
   );
   assert.equal(
     upgradeYouTubeThumb('https://evil.example/pic.jpg', '/fallback.jpg'),
@@ -40,6 +48,25 @@ test('upgradeYouTubeThumb upgrades allowed googleusercontent hosts and blocks un
   assert.equal(
     upgradeYouTubeThumb('http://i.ytimg.com/vi/abc/hqdefault.jpg', '/fallback.jpg'),
     '/fallback.jpg'
+  );
+});
+
+test('getNextYouTubeThumbFallback steps down YouTube thumbnail sizes cleanly', () => {
+  assert.equal(
+    getNextYouTubeThumbFallback('https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg'),
+    'https://i.ytimg.com/vi/abc12345678/sddefault.jpg'
+  );
+  assert.equal(
+    getNextYouTubeThumbFallback('https://i.ytimg.com/vi/abc12345678/sddefault.jpg'),
+    'https://i.ytimg.com/vi/abc12345678/hqdefault.jpg'
+  );
+  assert.equal(
+    getNextYouTubeThumbFallback('https://i.ytimg.com/vi/abc12345678/hqdefault.jpg'),
+    null
+  );
+  assert.equal(
+    getNextYouTubeThumbFallback('https://yt3.googleusercontent.com/abc=w1200-h1200-l95-rj'),
+    null
   );
 });
 
@@ -126,7 +153,7 @@ test('parseYouTubeMusicSongs extracts valid songs and deduplicates', () => {
   assert.equal(songs[0].album, 'After Hours');
   assert.equal(songs[0].duration, 202);
   assert.equal(songs[0].downloadable, false);
-  assert.equal(songs[0].artworkUrl, 'https://yt3.googleusercontent.com/cover=w544-h544-l90-rj');
+  assert.equal(songs[0].artworkUrl, 'https://yt3.googleusercontent.com/cover=w1200-h1200-l95-rj');
 });
 
 test('parseYouTubeWebVideos strips Topic suffix and skips livestreams', () => {
@@ -174,12 +201,90 @@ test('parseYouTubeWebVideos strips Topic suffix and skips livestreams', () => {
 });
 
 test('genre query helper and track quality label work cleanly', () => {
-  assert.ok(getYouTubeGenreQuery('All Genres').includes('hindi'));
-  assert.ok(getYouTubeGenreQuery('All Genres').includes('bollywood'));
+  assert.ok(getYouTubeGenreQuery('All Genres').toLowerCase().includes('hindi'));
+  assert.ok(getYouTubeGenreQuery('Bollywood').toLowerCase().includes('bollywood'));
   assert.ok(getYouTubeGenreQuery('Punjabi').toLowerCase().includes('punjabi'));
   assert.ok(getYouTubeGenreQuery('Tamil').toLowerCase().includes('tamil'));
-  assert.ok(getYouTubeGenreQuery('Lo-Fi').toLowerCase().includes('hindi lofi'));
+  assert.ok(getYouTubeGenreQuery('Lo-Fi').toLowerCase().includes('lofi'));
   assert.equal(formatTrackQualityLabel({ source: 'youtube', isPreview: false }), 'YouTube HD');
   assert.equal(formatTrackQualityLabel({ source: 'audius', isPreview: false }), 'Full Track');
   assert.equal(formatTrackQualityLabel({ source: 'itunes', isPreview: true }), '30s Preview');
+});
+
+test('extractYouTubeMusicSearchJson and extractYouTubeWebInitialData decode embedded JSON cleanly', () => {
+  const ytmHtml = `<script>initialData.push({path: '\\/search', params: JSON.parse('{}'), data: '\\x7b\\x22ok\\x22:true\\x7d'});</script>`;
+  assert.deepEqual(extractYouTubeMusicSearchJson(ytmHtml), { ok: true });
+  assert.equal(extractYouTubeMusicSearchJson('<html></html>'), null);
+
+  const ytWebHtml = `<script>var ytInitialData = {"contents":{"hello":"world"}};</script>`;
+  assert.deepEqual(extractYouTubeWebInitialData(ytWebHtml), { contents: { hello: 'world' } });
+  assert.equal(extractYouTubeWebInitialData('<html></html>'), null);
+});
+
+test('parseYouTubeMusicBrowsePlaylist extracts official chart playlist tracks with HD covers', () => {
+  const payload = {
+    contents: {
+      singleColumnBrowseResultsRenderer: {
+        tabs: [
+          {
+            tabRenderer: {
+              content: {
+                sectionListRenderer: {
+                  contents: [
+                    {
+                      musicPlaylistShelfRenderer: {
+                        contents: [
+                          {
+                            musicResponsiveListItemRenderer: {
+                              playlistItemData: { videoId: 'OZsEX6C9djo' },
+                              flexColumns: [
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: { runs: [{ text: 'FA FA FA' }] },
+                                  },
+                                },
+                                {
+                                  musicResponsiveListItemFlexColumnRenderer: {
+                                    text: { runs: [{ text: 'Sai Abhyankkar' }] },
+                                  },
+                                },
+                              ],
+                              fixedColumns: [
+                                {
+                                  musicResponsiveListItemFixedColumnRenderer: {
+                                    text: { runs: [{ text: '2:55' }] },
+                                  },
+                                },
+                              ],
+                              thumbnail: {
+                                musicThumbnailRenderer: {
+                                  thumbnail: {
+                                    thumbnails: [
+                                      { url: 'https://yt3.googleusercontent.com/chart=w120-h120-l90-rj' },
+                                    ],
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+          },
+        ],
+      },
+    },
+  };
+
+  const tracks = parseYouTubeMusicBrowsePlaylist(payload, 'All Genres', () => '/fallback.jpg', 10);
+  assert.equal(tracks.length, 1);
+  assert.equal(tracks[0].id, 'youtube:OZsEX6C9djo');
+  assert.equal(tracks[0].title, 'FA FA FA');
+  assert.equal(tracks[0].artist, 'Sai Abhyankkar');
+  assert.equal(tracks[0].duration, 175);
+  assert.equal(tracks[0].artworkUrl, 'https://yt3.googleusercontent.com/chart=w1200-h1200-l95-rj');
 });

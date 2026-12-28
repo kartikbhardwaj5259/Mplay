@@ -177,6 +177,7 @@ export const GenreShelf = memo(function GenreShelf({
                   <img
                     src={thumb.artworkUrl}
                     alt={`${genre.label} featured artwork`}
+                    referrerPolicy="no-referrer"
                     loading="lazy"
                     onError={() =>
                       setBrokenImages((prev) =>

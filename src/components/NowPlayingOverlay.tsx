@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ChevronDown,
   Download,
@@ -26,7 +26,11 @@ import {
   type RepeatMode,
 } from '../lib/playback';
 import { getSkipVoteThreshold } from '../lib/roomVotes';
-import { formatTrackQualityLabel, type AudioQualityMode } from '../lib/youtube';
+import {
+  formatTrackQualityLabel,
+  getNextYouTubeThumbFallback,
+  type AudioQualityMode,
+} from '../lib/youtube';
 import type { SleepTimerMinutes } from '../lib/sleepTimer';
 import type { AccentThemeId } from '../lib/theme';
 import type { ArtworkLayout } from '../lib/appearance';
@@ -95,7 +99,7 @@ export function NowPlayingOverlay({
   audioQuality,
   theme,
   accentTheme,
-  artworkLayout = 'fullscreen',
+  artworkLayout = 'framed',
   room,
   userId,
   canControl,
@@ -136,6 +140,21 @@ export function NowPlayingOverlay({
   const hasVotedSkip = skipVotes.includes(userId);
   const isFullscreen = artworkLayout === 'fullscreen';
 
+  const [backdropSrc, setBackdropSrc] = useState(track.artworkUrl);
+
+  useEffect(() => {
+    setBackdropSrc(track.artworkUrl);
+  }, [track.artworkUrl]);
+
+  const handleBackdropError = () => {
+    const nextFallback = getNextYouTubeThumbFallback(backdropSrc);
+    if (nextFallback && nextFallback !== backdropSrc) {
+      setBackdropSrc(nextFallback);
+    } else {
+      setBackdropSrc('');
+    }
+  };
+
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -163,10 +182,13 @@ export function NowPlayingOverlay({
               </>
             )}
           </div>
-          <h2 className="font-display mt-2 text-2xl font-bold leading-tight tracking-tight text-ink sm:text-[32px]">
+          <h2
+            title={track.title}
+            className="font-display mt-2 line-clamp-2 text-xl font-bold leading-tight tracking-tight text-ink sm:line-clamp-3 sm:text-[32px]"
+          >
             {track.title}
           </h2>
-          <p className="mt-0.5 text-sm font-medium text-ink-muted sm:text-[15px]">
+          <p className="mt-0.5 truncate text-sm font-medium text-ink-muted sm:text-[15px]">
             {track.artist}
           </p>
         </div>
@@ -426,14 +448,15 @@ export function NowPlayingOverlay({
       aria-label="Expanded Now Playing"
       className="animate-overlay-in fixed inset-0 z-50 flex flex-col overflow-hidden bg-canvas text-ink"
     >
-      {/* Artwork Backdrop: Full-Screen Hero Artwork (default) or Atmospheric Blur for Framed Mode */}
+      {/* Artwork Backdrop: Atmospheric Ambient Blur for Framed Mode (default) or Full-Screen Hero Artwork */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
-        {track.artworkUrl && isFullscreen ? (
+        {backdropSrc && isFullscreen ? (
           <>
             <img
-              src={track.artworkUrl}
+              src={backdropSrc}
               alt=""
               referrerPolicy="no-referrer"
+              onError={handleBackdropError}
               className={`h-full w-full object-cover object-center transition-transform duration-1000 ease-out ${
                 isPlaying ? 'scale-100' : 'scale-[1.03]'
               }`}
@@ -442,12 +465,13 @@ export function NowPlayingOverlay({
             <div className="absolute inset-x-0 top-0 h-32 bg-gradient-to-b from-black/45 via-black/15 to-transparent" />
             <div className="absolute inset-x-0 bottom-0 h-[56%] bg-gradient-to-t from-black/62 via-black/26 to-transparent" />
           </>
-        ) : track.artworkUrl ? (
+        ) : backdropSrc ? (
           <>
             <img
-              src={track.artworkUrl}
+              src={backdropSrc}
               alt=""
               referrerPolicy="no-referrer"
+              onError={handleBackdropError}
               className={`h-full w-full object-cover object-center blur-[72px] saturate-[1.85] transition-transform duration-1000 ease-out ${
                 isPlaying ? 'scale-125 opacity-[0.42] dark:opacity-[0.5]' : 'scale-115 opacity-[0.28] dark:opacity-[0.34]'
               }`}
@@ -531,29 +555,33 @@ export function NowPlayingOverlay({
           </div>
         </div>
       ) : (
-        /* Framed Artwork Mode (optional preference in Settings) */
-        <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-[1060px] flex-1 flex-col items-center justify-center overflow-y-auto px-4 py-3 sm:px-8 lg:grid lg:grid-cols-12 lg:gap-10 lg:py-6">
-          <div className="flex w-full max-w-[270px] shrink-0 flex-col items-center sm:max-w-[330px] lg:col-span-5 lg:max-w-none">
+        /* Framed Artwork Mode (default) */
+        <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-[1060px] flex-1 flex-col items-center justify-start overflow-y-auto px-4 pt-2 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:justify-center sm:px-8 sm:py-4 lg:grid lg:grid-cols-12 lg:gap-10 lg:py-6">
+          <div className="my-auto flex w-full max-w-[270px] shrink-0 flex-col items-center sm:my-0 sm:max-w-[360px] lg:col-span-5 lg:max-w-none">
             <div
               className={`relative w-full transition-transform duration-700 ease-out ${
                 isPlaying ? 'scale-100' : 'scale-[0.95]'
               }`}
             >
-              {track.artworkUrl && (
+              {backdropSrc && (
                 <img
-                  src={track.artworkUrl}
+                  src={backdropSrc}
                   alt=""
                   aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  onError={handleBackdropError}
                   className={`pointer-events-none absolute -inset-3 -z-10 h-[calc(100%+24px)] w-[calc(100%+24px)] rounded-[40px] object-cover blur-3xl transition-opacity duration-700 ${
-                    isPlaying ? 'opacity-45' : 'opacity-20'
+                    isPlaying ? 'opacity-50' : 'opacity-22'
                   }`}
                 />
               )}
               <div className="liquid-glass-artwork-frame rounded-[32px] p-2.5 sm:p-3">
-                <div className="aspect-square w-full overflow-hidden rounded-[22px] border border-white/30 bg-surface shadow-lg">
+                <div className="aspect-square w-full overflow-hidden rounded-[22px] border border-white/35 bg-surface shadow-xl ring-1 ring-white/25">
                   <CoverArt
                     src={track.artworkUrl}
                     alt={track.title}
+                    loading="eager"
+                    fetchPriority="high"
                     className="h-full w-full object-cover"
                     iconSize={64}
                   />

@@ -27,8 +27,11 @@ import {
   toggleUserVote,
 } from './src/lib/roomVotes.ts';
 import {
-  getYouTubeGenreQuery,
+  extractYouTubeMusicSearchJson,
+  extractYouTubeWebInitialData,
+  getYouTubeGenreQueries,
   isValidYouTubeId,
+  parseYouTubeMusicBrowsePlaylist,
   parseYouTubeMusicSongs,
   parseYouTubeWebVideos,
   upgradeYouTubeThumb,
@@ -601,28 +604,32 @@ const YT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const YT_SONGS_FILTER_PARAMS = 'EgWKAQIIAWoKEAMQBBAJEAoQBQ%3D%3D';
 
-async function searchYouTubeMusic(
-  query: string,
-  limit = 24,
-  defaultGenre = 'Music'
+let ytMusicApiBlockedUntil = 0;
+let ytWebApiBlockedUntil = 0;
+
+const YT_CHART_PLAYLIST_BY_GENRE: Record<string, string> = {};
+
+async function fetchYouTubeMusicPlaylist(
+  browseId: string,
+  defaultGenre = 'Music',
+  limit = 24
 ): Promise<Track[]> {
   const safeLimit = Math.min(Math.max(limit, 1), 40);
-  const cacheKey = `yt:search:${query.toLowerCase()}:${defaultGenre}:${safeLimit}`;
+  const cacheKey = `yt:browse:${browseId}:${defaultGenre}:${safeLimit}`;
   const cached = catalogCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.value;
   }
 
-  let tracks: Track[] = [];
-
-  // Primary: YouTube Music Songs catalog (official audio, album covers, clean artist metadata)
   try {
-    const res = await fetch('https://music.youtube.com/youtubei/v1/search', {
+    const res = await fetch('https://music.youtube.com/youtubei/v1/browse', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': YT_USER_AGENT,
         'Accept-Language': 'en-US,en;q=0.9',
+        Origin: 'https://music.youtube.com',
+        Referer: 'https://music.youtube.com/',
       },
       body: JSON.stringify({
         context: {
@@ -633,70 +640,212 @@ async function searchYouTubeMusic(
             gl: 'IN',
           },
         },
-        query,
-        params: YT_SONGS_FILTER_PARAMS,
+        browseId,
       }),
-      signal: AbortSignal.timeout(10_000),
+      signal: AbortSignal.timeout(7_000),
     });
-
-    if (res.ok) {
-      const json = (await res.json()) as unknown;
-      tracks = parseYouTubeMusicSongs(json, defaultGenre, pickFallbackCover, safeLimit);
+    if (!res.ok) return [];
+    const json = (await res.json()) as unknown;
+    const tracks = parseYouTubeMusicBrowsePlaylist(
+      json,
+      defaultGenre,
+      pickFallbackCover,
+      safeLimit
+    );
+    if (tracks.length > 0) {
+      catalogCache.set(cacheKey, { value: tracks, expiresAt: Date.now() + 300_000 });
     }
-  } catch (err) {
-    console.warn('YouTube Music search failed, falling back to web search:', err);
+    return tracks;
+  } catch {
+    return [];
+  }
+}
+
+async function searchYouTubeMusic(
+  query: string,
+  limit = 24,
+  defaultGenre = 'Music',
+  allowWebFallback = true
+): Promise<Track[]> {
+  const safeLimit = Math.min(Math.max(limit, 1), 40);
+  const cacheKey = `yt:search:${query.toLowerCase()}:${defaultGenre}:${safeLimit}:${allowWebFallback ? 1 : 0}`;
+  const cached = catalogCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.value;
   }
 
-  // Secondary: YouTube Web Search fallback when YT Music returns fewer results
-  if (tracks.length < Math.min(8, safeLimit)) {
+  const tracks: Track[] = [];
+  const seenIds = new Set<string>();
+  const appendUnique = (items: Track[]) => {
+    for (const item of items) {
+      if (!seenIds.has(item.id) && tracks.length < safeLimit) {
+        seenIds.add(item.id);
+        tracks.push(item);
+      }
+    }
+  };
+
+  // Tier 1: YouTube Music Songs catalog POST API (official album art + metadata)
+  if (Date.now() > ytMusicApiBlockedUntil) {
     try {
-      const res = await fetch('https://www.youtube.com/youtubei/v1/search', {
+      const res = await fetch('https://music.youtube.com/youtubei/v1/search', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'User-Agent': YT_USER_AGENT,
           'Accept-Language': 'en-US,en;q=0.9',
+          Origin: 'https://music.youtube.com',
+          Referer: 'https://music.youtube.com/',
         },
         body: JSON.stringify({
           context: {
             client: {
-              clientName: 'WEB',
-              clientVersion: '2.20250101.00.00',
+              clientName: 'WEB_REMIX',
+              clientVersion: '1.20250101.01.00',
               hl: 'en',
               gl: 'IN',
             },
           },
-          query: `${query} official audio`,
+          query,
+          params: YT_SONGS_FILTER_PARAMS,
         }),
-        signal: AbortSignal.timeout(10_000),
+        signal: AbortSignal.timeout(6_000),
       });
 
-      if (res.ok) {
-        const json = (await res.json()) as unknown;
-        const extra = parseYouTubeWebVideos(json, defaultGenre, pickFallbackCover, safeLimit);
-        const existingIds = new Set(tracks.map((t) => t.id));
-        for (const item of extra) {
-          if (!existingIds.has(item.id) && tracks.length < safeLimit) {
-            tracks.push(item);
-            existingIds.add(item.id);
-          }
+      if (res.status === 403 || res.status === 429) {
+        ytMusicApiBlockedUntil = Date.now() + 5 * 60_000;
+      } else if (res.ok) {
+        const ctype = res.headers.get('content-type') || '';
+        if (ctype.includes('json')) {
+          const json = (await res.json()) as unknown;
+          appendUnique(parseYouTubeMusicSongs(json, defaultGenre, pickFallbackCover, safeLimit));
+        } else {
+          ytMusicApiBlockedUntil = Date.now() + 5 * 60_000;
         }
       }
-    } catch (err) {
-      console.warn('YouTube web fallback search failed:', err);
+    } catch {
+      // Fall through cleanly to Tier 2 HTML
     }
   }
 
+  // Tier 2 + Tier 3 in parallel: YouTube Music web search initialData + YouTube official audio results
+  if (tracks.length < Math.min(8, safeLimit)) {
+    const fetchYtmHtml = async (): Promise<Track[]> => {
+      try {
+        const res = await fetch(
+          `https://music.youtube.com/search?q=${encodeURIComponent(query)}`,
+          {
+            headers: {
+              'User-Agent': YT_USER_AGENT,
+              'Accept-Language': 'en-US,en;q=0.9',
+            },
+            signal: AbortSignal.timeout(6_000),
+          }
+        );
+        if (!res.ok) return [];
+        const html = await res.text();
+        const initialJson = extractYouTubeMusicSearchJson(html);
+        return initialJson
+          ? parseYouTubeMusicSongs(initialJson, defaultGenre, pickFallbackCover, safeLimit)
+          : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const fetchYtWebHtml = async (): Promise<Track[]> => {
+      if (!allowWebFallback) return [];
+      try {
+        const res = await fetch(
+          `https://www.youtube.com/results?search_query=${encodeURIComponent(
+            `${query} official audio`
+          )}&sp=EgIQAQ%253D%253D`,
+          {
+            headers: {
+              'User-Agent': YT_USER_AGENT,
+              'Accept-Language': 'en-US,en;q=0.9',
+            },
+            signal: AbortSignal.timeout(6_000),
+          }
+        );
+        if (!res.ok) return [];
+        const html = await res.text();
+        const initialData = extractYouTubeWebInitialData(html);
+        return initialData
+          ? parseYouTubeWebVideos(initialData, defaultGenre, pickFallbackCover, safeLimit)
+          : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const [ytmHtmlTracks, ytWebHtmlTracks] = await Promise.all([
+      fetchYtmHtml(),
+      fetchYtWebHtml(),
+    ]);
+
+    // Prefer crisp square YouTube Music album tracks before general video results
+    const albumTracks = ytmHtmlTracks.filter((t) =>
+      t.artworkUrl.includes('googleusercontent.com')
+    );
+    const otherYtmTracks = ytmHtmlTracks.filter(
+      (t) => !t.artworkUrl.includes('googleusercontent.com')
+    );
+    appendUnique(albumTracks);
+    appendUnique(otherYtmTracks);
+    appendUnique(ytWebHtmlTracks);
+  }
+
+  tracks.sort(
+    (a, b) =>
+      (b.artworkUrl.includes('googleusercontent.com') ? 1 : 0) -
+      (a.artworkUrl.includes('googleusercontent.com') ? 1 : 0)
+  );
+
   if (tracks.length > 0) {
-    catalogCache.set(cacheKey, { value: tracks, expiresAt: Date.now() + 120_000 });
+    catalogCache.set(cacheKey, { value: tracks, expiresAt: Date.now() + 180_000 });
   }
   return tracks;
 }
 
-async function fetchYouTubeTrending(genre: string, limit = 24): Promise<Track[]> {
+async function fetchYouTubeTrending(
+  genre: string,
+  limit = 24,
+  seed?: number,
+  excludeIds?: ReadonlySet<string>
+): Promise<Track[]> {
   const safeLimit = Math.min(Math.max(limit, 1), 40);
-  const query = getYouTubeGenreQuery(genre);
-  return searchYouTubeMusic(query, safeLimit, genre === 'All Genres' ? 'Music' : genre);
+  const queries = getYouTubeGenreQueries(genre);
+  const defaultGenre = genre === 'All Genres' ? 'Music' : genre;
+  const startIdx = pickQueryIndex(seed ?? 0, queries.length);
+  const primaryQuery = queries[startIdx];
+  const chartPlaylistId = YT_CHART_PLAYLIST_BY_GENRE[genre.trim().toLowerCase()];
+
+  const tasks: Array<Promise<Track[]>> = [
+    searchYouTubeMusic(primaryQuery, Math.max(safeLimit, 20), defaultGenre, true),
+  ];
+  if (chartPlaylistId) {
+    tasks.push(fetchYouTubeMusicPlaylist(chartPlaylistId, defaultGenre, Math.max(safeLimit, 20)));
+  }
+
+  const settled = await Promise.allSettled(tasks);
+  const collected: Track[] = [];
+  for (const r of settled) {
+    if (r.status === 'fulfilled') collected.push(...r.value);
+  }
+
+  const deduped = dedupeTracks(collected);
+  if (deduped.length === 0) return [];
+
+  if (seed !== undefined) {
+    return rotateFreshTracks({
+      tracks: deduped,
+      seenIds: excludeIds ?? new Set<string>(),
+      seed,
+      limit: safeLimit,
+    });
+  }
+  return deduped.slice(0, safeLimit);
 }
 
 // ---------------------------------------------------------------------------
@@ -1127,59 +1276,66 @@ let genreViralPoolsCache: {
   pools: Record<string, Track[]>;
   expiresAt: number;
 } | null = null;
-const GENRE_VIRAL_POOL_TTL_MS = 15 * 60 * 1000;
+let genreViralPoolsInFlight: Promise<Record<string, Track[]>> | null = null;
+const GENRE_VIRAL_POOL_TTL_MS = 30 * 60 * 1000;
 
 async function getGenreViralPools(): Promise<Record<string, Track[]>> {
   if (genreViralPoolsCache && genreViralPoolsCache.expiresAt > Date.now()) {
     return genreViralPoolsCache.pools;
   }
+  if (genreViralPoolsInFlight) {
+    return genreViralPoolsInFlight;
+  }
 
-  const pools: Record<string, Track[]> = {};
-  // Fetch in small batches of 4 to avoid upstream throttling
-  for (let i = 0; i < GENRE_SECTIONS.length; i += 4) {
-    const batch = GENRE_SECTIONS.slice(i, i + 4);
-    const settled = await Promise.allSettled(
-      batch.map(async (section) => {
-        const queries = getSaavnGenreQueries(section.id);
-        const combined: Track[] = [];
-        for (const q of queries.slice(0, 2)) {
-          const tracks = await searchJioSaavn(q, 15, section.id);
-          if (tracks.length > 0) {
-            combined.push(...tracks);
+  genreViralPoolsInFlight = (async () => {
+    const pools: Record<string, Track[]> = {};
+    // Gentle batches of 3 with 1 primary YouTube Music lookup per genre to avoid rate limits
+    for (let i = 0; i < GENRE_SECTIONS.length; i += 3) {
+      const batch = GENRE_SECTIONS.slice(i, i + 3);
+      const settled = await Promise.allSettled(
+        batch.map(async (section) => {
+          const chartId = YT_CHART_PLAYLIST_BY_GENRE[section.id.trim().toLowerCase()];
+          let combined: Track[] = chartId
+            ? await fetchYouTubeMusicPlaylist(chartId, section.id, 14)
+            : [];
+          if (combined.length < 6) {
+            const ytQuery = getYouTubeGenreQueries(section.id)[0];
+            const ytTracks = await searchYouTubeMusic(ytQuery, 14, section.id, true);
+            combined = [...combined, ...ytTracks];
           }
-          if (combined.length >= 16) break;
-        }
-        // Fallback through remaining queries if the first two returned nothing
-        if (combined.length === 0) {
-          for (const q of queries.slice(2)) {
-            const tracks = await searchJioSaavn(q, 15, section.id);
-            if (tracks.length > 0) {
-              combined.push(...tracks);
-              break;
-            }
+          if (combined.length === 0) {
+            const saavnQuery = getSaavnGenreQueries(section.id)[0];
+            const saavnTracks = await searchJioSaavn(saavnQuery, 14, section.id);
+            combined = saavnTracks;
           }
-        }
-        return { genreId: section.id, tracks: dedupeTracks(combined) };
-      })
-    );
+          return { genreId: section.id, tracks: dedupeTracks(combined) };
+        })
+      );
 
-    for (const result of settled) {
-      if (result.status !== 'fulfilled') continue;
-      if (result.value.tracks.length > 0) {
-        pools[result.value.genreId] = result.value.tracks;
+      for (const result of settled) {
+        if (result.status !== 'fulfilled') continue;
+        if (result.value.tracks.length > 0) {
+          pools[result.value.genreId] = result.value.tracks;
+        }
       }
     }
-  }
 
-  const loadedCount = Object.keys(pools).length;
-  if (loadedCount > 0) {
-    const ttl = loadedCount >= GENRE_SECTIONS.length ? GENRE_VIRAL_POOL_TTL_MS : 30 * 1000;
-    genreViralPoolsCache = {
-      pools,
-      expiresAt: Date.now() + ttl,
-    };
+    const loadedCount = Object.keys(pools).length;
+    if (loadedCount > 0) {
+      const ttl = loadedCount >= GENRE_SECTIONS.length ? GENRE_VIRAL_POOL_TTL_MS : 60 * 1000;
+      genreViralPoolsCache = {
+        pools,
+        expiresAt: Date.now() + ttl,
+      };
+    }
+    return pools;
+  })();
+
+  try {
+    return await genreViralPoolsInFlight;
+  } finally {
+    genreViralPoolsInFlight = null;
   }
-  return pools;
 }
 
 app.get('/api/tracks/genre-thumbnails', async (req: Request, res: Response) => {
@@ -1250,27 +1406,22 @@ app.get('/api/tracks/trending', async (req: Request, res: Response) => {
   }
 
   try {
+    const ytTracks = await fetchYouTubeTrending(genre, limit, parsedSeed, excludeIds);
+    if (ytTracks.length > 0) {
+      res.json({ tracks: ytTracks });
+      return;
+    }
+  } catch (err) {
+    console.error('YouTube Music trending fetch failed:', err);
+  }
+  try {
     const saavnTracks = await fetchJioSaavnTrending(genre, limit, parsedSeed, excludeIds);
     if (saavnTracks.length > 0) {
       res.json({ tracks: saavnTracks });
       return;
     }
   } catch (err) {
-    console.error('JioSaavn trending fetch failed:', err);
-  }
-  try {
-    const ytTracks = await fetchYouTubeTrending(genre, limit);
-    if (ytTracks.length > 0) {
-      res.json({
-        tracks:
-          parsedSeed !== undefined
-            ? rotateFreshTracks({ tracks: ytTracks, seenIds: excludeIds, seed: parsedSeed, limit })
-            : ytTracks,
-      });
-      return;
-    }
-  } catch (err) {
-    console.error('YouTube trending fallback failed:', err);
+    console.error('JioSaavn trending fallback failed:', err);
   }
   try {
     const fallbackTracks = await fetchAudiusTrending(genre, limit);
@@ -1289,11 +1440,16 @@ app.get('/api/tracks/trending', async (req: Request, res: Response) => {
 app.get('/api/tracks/search', async (req: Request, res: Response) => {
   try {
     const query = sanitizeText(req.query.q, 120);
-    const source = sanitizeText(req.query.source, 20) || 'jiosaavn';
+    const source = sanitizeText(req.query.source, 20) || 'youtube';
     const limit = Number(req.query.limit) || 28;
 
     if (!query) {
       const genre = sanitizeText(req.query.genre, 60) || 'All Genres';
+      const ytTracks = await fetchYouTubeTrending(genre, limit);
+      if (ytTracks.length > 0) {
+        res.json({ tracks: ytTracks });
+        return;
+      }
       const saavnTracks = await fetchJioSaavnTrending(genre, limit);
       res.json({
         tracks: saavnTracks.length ? saavnTracks : await fetchAudiusTrending(genre, limit),
@@ -1301,14 +1457,14 @@ app.get('/api/tracks/search', async (req: Request, res: Response) => {
       return;
     }
 
-    if (source === 'jiosaavn') {
-      const tracks = await searchJioSaavn(query, limit, 'All Genres');
+    if (source === 'youtube') {
+      const tracks = await searchYouTubeMusic(query, limit);
       res.json({ tracks });
       return;
     }
 
-    if (source === 'youtube') {
-      const tracks = await searchYouTubeMusic(query, limit);
+    if (source === 'jiosaavn') {
+      const tracks = await searchJioSaavn(query, limit, 'All Genres');
       res.json({ tracks });
       return;
     }
@@ -1326,12 +1482,14 @@ app.get('/api/tracks/search', async (req: Request, res: Response) => {
     }
 
     if (source === 'all') {
-      const [saavnTracks, audiusTracks, itunesTracks] = await Promise.allSettled([
-        searchJioSaavn(query, Math.ceil(limit * 0.65), 'All Genres'),
-        searchAudius(query, Math.ceil(limit * 0.2)),
-        searchItunes(query, Math.ceil(limit * 0.15)),
+      const [ytTracks, saavnTracks, audiusTracks, itunesTracks] = await Promise.allSettled([
+        searchYouTubeMusic(query, Math.ceil(limit * 0.55)),
+        searchJioSaavn(query, Math.ceil(limit * 0.25), 'All Genres'),
+        searchAudius(query, Math.ceil(limit * 0.1)),
+        searchItunes(query, Math.ceil(limit * 0.1)),
       ]);
       const combined: Track[] = [
+        ...(ytTracks.status === 'fulfilled' ? ytTracks.value : []),
         ...(saavnTracks.status === 'fulfilled' ? saavnTracks.value : []),
         ...(audiusTracks.status === 'fulfilled' ? audiusTracks.value : []),
         ...(itunesTracks.status === 'fulfilled' ? itunesTracks.value : []),
@@ -1340,7 +1498,7 @@ app.get('/api/tracks/search', async (req: Request, res: Response) => {
       return;
     }
 
-    const tracks = await searchJioSaavn(query, limit, 'All Genres');
+    const tracks = await searchYouTubeMusic(query, limit);
     res.json({ tracks });
   } catch (err) {
     console.error('Search failed:', err);
@@ -2027,6 +2185,9 @@ async function startServer(): Promise<void> {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Soundroom server listening on http://0.0.0.0:${PORT}`);
+    setTimeout(() => {
+      void getGenreViralPools().catch(() => {});
+    }, 800);
   });
 }
 

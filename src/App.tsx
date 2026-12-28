@@ -208,7 +208,7 @@ export default function App() {
 
   // Search state
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchSource, setSearchSource] = useState<SearchSource>('jiosaavn');
+  const [searchSource, setSearchSource] = useState<SearchSource>('youtube');
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [searchError, setSearchError] = useState('');
@@ -558,9 +558,47 @@ export default function App() {
   const handlePlaybackEndedRef = useRef(handlePlaybackEnded);
   handlePlaybackEndedRef.current = handlePlaybackEnded;
 
+  const embedFallbackAttemptedRef = useRef<Set<string>>(new Set());
+
   const handleYouTubeError = useCallback(
     (code: number) => {
       const restricted = code === 101 || code === 150 || code === 100;
+      const activeSolo = soloTrackRef.current;
+      if (
+        restricted &&
+        !activeRoomRef.current &&
+        activeSolo &&
+        !embedFallbackAttemptedRef.current.has(activeSolo.id)
+      ) {
+        embedFallbackAttemptedRef.current.add(activeSolo.id);
+        const q = `${activeSolo.title.split(/[|(]/)[0].trim()} ${activeSolo.artist}`.trim();
+        fetch(apiUrl(`/api/tracks/search?q=${encodeURIComponent(q)}&source=jiosaavn&limit=3`))
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data: { tracks?: Track[] } | null) => {
+            const alt = data?.tracks?.[0];
+            if (alt && soloTrackRef.current?.id === activeSolo.id) {
+              setSoloTrack({
+                ...alt,
+                artworkUrl: activeSolo.artworkUrl || alt.artworkUrl,
+              });
+              setSoloPlaying(true);
+              return;
+            }
+            const hasNext = soloQueueRef.current.length > 0;
+            if (hasNext) {
+              showToast('This YouTube track blocks embedding — skipping to next.');
+              handlePlaybackEnded();
+            } else {
+              showToast('This YouTube track blocks embedding. Try another song.');
+              setSoloPlaying(false);
+            }
+          })
+          .catch(() => {
+            setSoloPlaying(false);
+          });
+        return;
+      }
+
       const hasNext = activeRoomRef.current
         ? activeRoomRef.current.queue.length > 0 && canControlRef.current
         : soloQueueRef.current.length > 0;
@@ -2096,7 +2134,7 @@ export default function App() {
                       Search Music
                     </h1>
                     <p className="mt-1.5 text-sm text-ink-muted">
-                      Search Bollywood, Punjabi, Tamil, Telugu, Sufi, Desi Hip-Hop, or any song in 320kbps HD audio.
+                      Search Bollywood, Punjabi, Tamil, Telugu, Pop, Lo-Fi, or any song from YouTube Music in high quality.
                     </p>
                   </div>
 
@@ -2104,10 +2142,10 @@ export default function App() {
                   <div className="flex flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-surface p-1 self-start sm:self-auto shrink-0 no-scrollbar max-w-full">
                     {(
                       [
-                        { id: 'jiosaavn', label: 'HD 320kbps' },
+                        { id: 'youtube', label: 'YT Music' },
                         { id: 'all', label: 'All' },
+                        { id: 'jiosaavn', label: 'HD 320kbps' },
                         { id: 'audius', label: 'Audius' },
-                        { id: 'youtube', label: 'YouTube' },
                         { id: 'itunes', label: 'Previews' },
                       ] as const
                     ).map((opt) => (

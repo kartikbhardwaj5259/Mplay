@@ -179,7 +179,9 @@ export function YouTubePlayer({
             modestbranding: 1,
             playsinline: 1,
             rel: 0,
-            origin: window.location.origin,
+            ...(window.location.origin.startsWith('http')
+              ? { origin: window.location.origin }
+              : {}),
           },
           events: {
             onReady: (e) => {

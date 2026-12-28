@@ -226,8 +226,8 @@ export function SettingsView({
             className="inline-flex items-center gap-1 rounded-full bg-surface p-1 self-start sm:self-auto"
           >
             {([
-              { id: 'fullscreen', label: 'Full Screen' },
               { id: 'framed', label: 'Framed' },
+              { id: 'fullscreen', label: 'Full Screen' },
             ] as Array<{ id: ArtworkLayout; label: string }>).map((item) => (
               <button
                 key={item.id}
