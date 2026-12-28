@@ -112,7 +112,7 @@ jobs:
         env:
           VITE_API_BASE_URL: ${{ inputs.api_base_url || vars.API_BASE_URL || secrets.API_BASE_URL || 'https://ais-pre-sr3mhr56kh3j35st6fp5tq-961918699738.asia-southeast1.run.app' }}
         run: |
-          npx tsx --test src/lib/*.test.ts
+          npx --no-install tsx --test src/lib/*.test.ts
           npm run lint
           npm run build
 
