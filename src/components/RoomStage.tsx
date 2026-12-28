@@ -23,7 +23,7 @@ import type { RoomReaction, RoomState, Track } from '../types/music';
 import { QUICK_REACTIONS, formatDuration } from '../lib/format';
 import { getSkipVoteThreshold } from '../lib/roomVotes';
 import { formatTrackQualityLabel } from '../lib/youtube';
-import { apiUrl } from '../lib/api';
+import { searchTracksSmart } from '../lib/mobileCatalog';
 import { CoverArt } from './CoverArt';
 
 interface RoomStageProps {
@@ -97,18 +97,21 @@ export function RoomStage({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await fetch(
-          apiUrl(`/api/tracks/search?q=${encodeURIComponent(trimmed)}&source=all&limit=8`),
-          { signal: controller.signal }
-        );
-        if (res.ok) {
-          const data = (await res.json()) as { tracks?: Track[] };
-          setSearchResults(data.tracks || []);
+        const tracks = await searchTracksSmart({
+          query: trimmed,
+          source: 'all',
+          limit: 8,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setSearchResults(tracks);
         }
       } catch {
-        // Ignore abort
+        // Ignore abort or search error
       } finally {
-        setSearching(false);
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
       }
     }, 320);
 

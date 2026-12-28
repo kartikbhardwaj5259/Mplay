@@ -109,16 +109,16 @@ import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { ProfileModal } from './components/ProfileModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
 import { YouTubePlayer } from './components/YouTubePlayer';
+import {
+  fetchGenreThumbnailsSmart,
+  fetchTrendingTracksSmart,
+  getCachedPlayableAudioUrl,
+  resolveDownloadAudioUrl,
+  resolvePlayableAudioUrl,
+  searchTracksSmart,
+} from './lib/mobileCatalog';
 
 type SearchSource = 'jiosaavn' | 'all' | 'audius' | 'youtube' | 'itunes';
-
-function resolveStreamSrc(track: Track, audioQuality: AudioQualityMode): string {
-  const rawSrc =
-    track.source === 'jiosaavn'
-      ? `${track.streamUrl}${track.streamUrl.includes('?') ? '&' : '?'}quality=${audioQuality}`
-      : track.streamUrl;
-  return apiUrl(rawSrc);
-}
 
 function SoundroomMark() {
   return (
@@ -234,11 +234,8 @@ export default function App() {
   const currentTimeRef = useRef(0);
   currentTimeRef.current = currentTime;
   const ytSeekNonceRef = useRef(0);
-  const [, setAnalyser] = useState<AnalyserNode | null>(null);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const clockOffsetRef = useRef(0); // serverNow - Date.now()
   const activeRoomCodeRef = useRef<string | null>(null);
@@ -276,33 +273,6 @@ export default function App() {
   const canControl = !activeRoom || !activeRoom.hostOnlyControls || isHost;
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
-
-  // Web Audio API lazy initialization (must follow user gesture)
-  const ensureAudioAnalyser = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
-        const node = ctx.createAnalyser();
-        node.fftSize = 128;
-        node.smoothingTimeConstant = 0.78;
-        const source = ctx.createMediaElementSource(audio);
-        source.connect(node);
-        node.connect(ctx.destination);
-        audioCtxRef.current = ctx;
-        sourceNodeRef.current = source;
-        setAnalyser(node);
-      }
-      if (audioCtxRef.current.state === 'suspended') {
-        void audioCtxRef.current.resume();
-      }
-    } catch {
-      // Ignore if AudioContext cannot attach
-    }
-  }, []);
 
   const sendWs = useCallback((event: ClientToServerEvent) => {
     const ws = wsRef.current;
@@ -352,39 +322,65 @@ export default function App() {
         return;
       }
 
-      const nextSrc = resolveStreamSrc(track, audioQualityRef.current);
-      if (loadedTrackIdRef.current !== `${track.id}:${audioQualityRef.current}`) {
-        audio.src = nextSrc;
-        loadedTrackIdRef.current = `${track.id}:${audioQualityRef.current}`;
-        audio.load();
-      }
+      const quality = audioQualityRef.current;
+      const loadKey = `${track.id}:${quality}`;
 
-      const drift = Math.abs((audio.currentTime || 0) - targetPos);
-      if (forceSeek || drift > 1.4 || audio.readyState >= 1) {
-        if (forceSeek || drift > 1.4) {
-          try {
-            audio.currentTime = targetPos;
-          } catch {
-            // Audio not seekable yet; metadata listener will resync
+      const applySyncedPlayback = (src?: string) => {
+        if (src && loadedTrackIdRef.current !== loadKey) {
+          audio.src = src;
+          loadedTrackIdRef.current = loadKey;
+          audio.load();
+        }
+
+        const drift = Math.abs((audio.currentTime || 0) - targetPos);
+        if (forceSeek || drift > 1.4 || audio.readyState >= 1) {
+          if (forceSeek || drift > 1.4) {
+            try {
+              audio.currentTime = targetPos;
+            } catch {
+              // Audio not seekable yet; metadata listener will resync
+            }
           }
         }
-      }
-      setCurrentTime(targetPos);
+        setCurrentTime(targetPos);
 
-      if (playback.isPlaying) {
-        ensureAudioAnalyser();
-        audio
-          .play()
-          .then(() => setAutoplayBlocked(false))
-          .catch(() => {
-            setAutoplayBlocked(true);
-          });
-      } else {
-        audio.pause();
-        setAutoplayBlocked(false);
+        if (playback.isPlaying) {
+          audio
+            .play()
+            .then(() => setAutoplayBlocked(false))
+            .catch(() => {
+              setAutoplayBlocked(true);
+            });
+        } else {
+          audio.pause();
+          setAutoplayBlocked(false);
+        }
+      };
+
+      if (loadedTrackIdRef.current === loadKey) {
+        applySyncedPlayback();
+        return;
       }
+
+      const cachedSrc = getCachedPlayableAudioUrl(track, quality);
+      if (cachedSrc) {
+        applySyncedPlayback(cachedSrc);
+        return;
+      }
+
+      void resolvePlayableAudioUrl(track, quality)
+        .then((resolvedSrc) => {
+          if (
+            activeRoomRef.current?.playback.currentTrack?.id !== track.id ||
+            audioQualityRef.current !== quality
+          ) {
+            return;
+          }
+          applySyncedPlayback(resolvedSrc);
+        })
+        .catch(() => {});
     },
-    [ensureAudioAnalyser]
+    []
   );
 
   // Sync solo audio when not in a room
@@ -409,38 +405,63 @@ export default function App() {
       setAutoplayBlocked(false);
       return;
     }
-    const nextSrc = resolveStreamSrc(soloTrack, audioQuality);
+
+    let cancelled = false;
     const loadKey = `${soloTrack.id}:${audioQuality}`;
-    if (loadedTrackIdRef.current !== loadKey) {
-      const preservePos =
-        loadedTrackIdRef.current?.startsWith(`${soloTrack.id}:`) ? audio.currentTime || 0 : 0;
-      audio.src = nextSrc;
-      loadedTrackIdRef.current = loadKey;
-      audio.load();
-      if (preservePos > 0.5) {
-        const restore = () => {
-          try {
-            audio.currentTime = preservePos;
-          } catch {
-            // Ignore seek failure before metadata ready
-          }
-          audio.removeEventListener('loadedmetadata', restore);
-        };
-        audio.addEventListener('loadedmetadata', restore);
-      } else {
-        setCurrentTime(0);
+
+    const applySoloSrcAndPlayback = (src?: string) => {
+      if (cancelled) return;
+      if (src && loadedTrackIdRef.current !== loadKey) {
+        const preservePos =
+          loadedTrackIdRef.current?.startsWith(`${soloTrack.id}:`) ? audio.currentTime || 0 : 0;
+        audio.src = src;
+        loadedTrackIdRef.current = loadKey;
+        audio.load();
+        if (preservePos > 0.5) {
+          const restore = () => {
+            try {
+              audio.currentTime = preservePos;
+            } catch {
+              // Ignore seek failure before metadata ready
+            }
+            audio.removeEventListener('loadedmetadata', restore);
+          };
+          audio.addEventListener('loadedmetadata', restore);
+        } else {
+          setCurrentTime(0);
+        }
       }
+      if (soloPlaying) {
+        audio
+          .play()
+          .then(() => setAutoplayBlocked(false))
+          .catch(() => setAutoplayBlocked(true));
+      } else {
+        audio.pause();
+      }
+    };
+
+    if (loadedTrackIdRef.current === loadKey) {
+      applySoloSrcAndPlayback();
+      return;
     }
-    if (soloPlaying) {
-      ensureAudioAnalyser();
-      audio
-        .play()
-        .then(() => setAutoplayBlocked(false))
-        .catch(() => setAutoplayBlocked(true));
-    } else {
-      audio.pause();
+
+    const syncSrc = getCachedPlayableAudioUrl(soloTrack, audioQuality);
+    if (syncSrc) {
+      applySoloSrcAndPlayback(syncSrc);
+      return;
     }
-  }, [activeRoom, soloTrack, soloPlaying, audioQuality, ensureAudioAnalyser]);
+
+    void resolvePlayableAudioUrl(soloTrack, audioQuality)
+      .then((resolvedSrc) => {
+        applySoloSrcAndPlayback(resolvedSrc);
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRoom, soloTrack, soloPlaying, audioQuality]);
 
   // Keep volume applied
   useEffect(() => {
@@ -572,10 +593,9 @@ export default function App() {
       ) {
         embedFallbackAttemptedRef.current.add(activeSolo.id);
         const q = `${activeSolo.title.split(/[|(]/)[0].trim()} ${activeSolo.artist}`.trim();
-        fetch(apiUrl(`/api/tracks/search?q=${encodeURIComponent(q)}&source=jiosaavn&limit=3`))
-          .then((r) => (r.ok ? r.json() : null))
-          .then((data: { tracks?: Track[] } | null) => {
-            const alt = data?.tracks?.[0];
+        searchTracksSmart({ query: q, source: 'jiosaavn', limit: 3 })
+          .then((tracks) => {
+            const alt = tracks[0];
             if (alt && soloTrackRef.current?.id === activeSolo.id) {
               setSoloTrack({
                 ...alt,
@@ -660,19 +680,12 @@ export default function App() {
 
       if (query) {
         try {
-          const searchRes = await fetch(
-            apiUrl(
-              `/api/tracks/search?q=${encodeURIComponent(query)}&source=${encodeURIComponent(
-                track.source
-              )}&limit=16`
-            )
-          );
-          if (searchRes.ok) {
-            const data = (await searchRes.json()) as { tracks?: Track[] };
-            if (Array.isArray(data.tracks)) {
-              pool.push(...data.tracks);
-            }
-          }
+          const tracks = await searchTracksSmart({
+            query,
+            source: track.source,
+            limit: 16,
+          });
+          pool.push(...tracks);
         } catch {
           // Ignore search error and fall back to trending/local candidates
         }
@@ -681,15 +694,11 @@ export default function App() {
       if (pool.length < 6) {
         try {
           const genre = track.genre?.trim() || 'All Genres';
-          const trendRes = await fetch(
-            apiUrl(`/api/tracks/trending?genre=${encodeURIComponent(genre)}&limit=16`)
-          );
-          if (trendRes.ok) {
-            const data = (await trendRes.json()) as { tracks?: Track[] };
-            if (Array.isArray(data.tracks)) {
-              pool.push(...data.tracks);
-            }
-          }
+          const trending = await fetchTrendingTracksSmart({
+            genre,
+            limit: 16,
+          });
+          pool.push(...trending);
         } catch {
           // Ignore trending error and fall back to local candidates
         }
@@ -902,27 +911,26 @@ export default function App() {
   // Rotate genre card thumbnails to fresh viral songs on every refresh / new picks
   useEffect(() => {
     const controller = new AbortController();
-    const exclude = seenGenreThumbsRef.current.slice(0, 24).join(',');
-    const params = new URLSearchParams({ seed: String(refreshSeed) });
-    if (exclude) params.set('exclude', exclude);
 
-    fetch(apiUrl(`/api/tracks/genre-thumbnails?${params.toString()}`), {
+    fetchGenreThumbnailsSmart({
+      seed: refreshSeed,
+      excludeUrls: seenGenreThumbsRef.current.slice(0, 24),
       signal: controller.signal,
-      cache: 'no-store',
     })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { thumbnails?: Record<string, GenreArtworkItem> } | null) => {
-        if (controller.signal.aborted || !data?.thumbnails || typeof data.thumbnails !== 'object') {
+      .then((thumbnails) => {
+        if (controller.signal.aborted || !thumbnails || typeof thumbnails !== 'object') {
           return;
         }
-        setGenreThumbnails(data.thumbnails);
-        const newUrls = Object.values(data.thumbnails)
-          .map((item) => item.artworkUrl)
-          .filter(Boolean);
-        if (newUrls.length > 0) {
-          const nextSeen = [...new Set([...newUrls, ...seenGenreThumbsRef.current])].slice(0, 24);
-          seenGenreThumbsRef.current = nextSeen;
-          saveSeenGenreArtworks(nextSeen);
+        if (Object.keys(thumbnails).length > 0) {
+          setGenreThumbnails(thumbnails);
+          const newUrls = Object.values(thumbnails)
+            .map((item) => item.artworkUrl)
+            .filter(Boolean);
+          if (newUrls.length > 0) {
+            const nextSeen = [...new Set([...newUrls, ...seenGenreThumbsRef.current])].slice(0, 24);
+            seenGenreThumbsRef.current = nextSeen;
+            saveSeenGenreArtworks(nextSeen);
+          }
         }
       })
       .catch(() => {});
@@ -947,21 +955,13 @@ export default function App() {
     setTrendingError('');
 
     try {
-      const exclude = seenSuggestionsRef.current.slice(0, 48).join(',');
-      const params = new URLSearchParams({
+      const nextTracks = await fetchTrendingTracksSmart({
         genre,
-        limit: '24',
-        seed: String(seedValue),
-      });
-      if (exclude) params.set('exclude', exclude);
-
-      const res = await fetch(apiUrl(`/api/tracks/trending?${params.toString()}`), {
+        limit: 24,
+        seed: seedValue,
+        excludeIds: seenSuggestionsRef.current.slice(0, 48),
         signal: controller.signal,
-        cache: 'no-store',
       });
-      if (!res.ok) throw new Error('Unable to load music right now.');
-      const data = (await res.json()) as { tracks?: Track[] };
-      const nextTracks = data.tracks || [];
       if (controller.signal.aborted) return;
 
       setTrendingTracks(nextTracks);
@@ -1012,15 +1012,15 @@ export default function App() {
       setLoadingSearch(true);
       setSearchError('');
       try {
-        const res = await fetch(
-          apiUrl(
-            `/api/tracks/search?q=${encodeURIComponent(trimmed)}&source=${searchSource}&limit=28`
-          ),
-          { signal: controller.signal }
-        );
-        if (!res.ok) throw new Error('Search failed. Please try again.');
-        const data = (await res.json()) as { tracks?: Track[] };
-        setSearchResults(data.tracks || []);
+        const tracks = await searchTracksSmart({
+          query: trimmed,
+          source: searchSource,
+          limit: 28,
+          signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setSearchResults(tracks);
+        }
       } catch (err) {
         if (!controller.signal.aborted) {
           setSearchError(err instanceof Error ? err.message : 'Search failed.');
@@ -1102,7 +1102,6 @@ export default function App() {
   // Playback handlers
   const handlePlayTrack = useCallback(
     (track: Track) => {
-      ensureAudioAnalyser();
       recordTrackPlayed(track);
       if (activeRoom) {
         if (!canControl) {
@@ -1131,11 +1130,10 @@ export default function App() {
         setSoloPlaying(true);
       }
     },
-    [activeRoom, canControl, ensureAudioAnalyser, recordTrackPlayed, sendWs, showToast, soloTrack]
+    [activeRoom, canControl, recordTrackPlayed, sendWs, showToast, soloTrack]
   );
 
   const handleTogglePlay = useCallback(() => {
-    ensureAudioAnalyser();
     if (!currentTrack) return;
     if (activeRoom) {
       if (!canControl) return;
@@ -1147,7 +1145,7 @@ export default function App() {
     } else {
       setSoloPlaying((p) => !p);
     }
-  }, [activeRoom, canControl, currentTrack, ensureAudioAnalyser, sendWs]);
+  }, [activeRoom, canControl, currentTrack, sendWs]);
 
   const handleNext = useCallback(() => {
     if (activeRoom) {
@@ -1671,24 +1669,31 @@ export default function App() {
         showToast('Direct download is available for HD, Audius & iTunes tracks');
         return;
       }
-      const link = document.createElement('a');
-      link.href = apiUrl(track.downloadUrl);
-      link.download = `${track.artist} - ${track.title}.${track.fileExt}`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
 
-      setDownloads((prev) => {
-        const next: DownloadRecord[] = [
-          { id: `${track.id}-${Date.now()}`, track, downloadedAt: Date.now() },
-          ...prev.filter((d) => d.track.id !== track.id),
-        ].slice(0, 100);
-        saveDownloads(next);
-        return next;
-      });
-      showToast(`Downloading "${track.title}" (${track.fileExt.toUpperCase()})`);
+      void resolveDownloadAudioUrl(track, audioQuality)
+        .then((resolvedUrl) => {
+          const link = document.createElement('a');
+          link.href = resolvedUrl;
+          link.download = `${track.artist} - ${track.title}.${track.fileExt}`;
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+
+          setDownloads((prev) => {
+            const next: DownloadRecord[] = [
+              { id: `${track.id}-${Date.now()}`, track, downloadedAt: Date.now() },
+              ...prev.filter((d) => d.track.id !== track.id),
+            ].slice(0, 100);
+            saveDownloads(next);
+            return next;
+          });
+          showToast(`Downloading "${track.title}" (${track.fileExt.toUpperCase()})`);
+        })
+        .catch(() => {
+          showToast('Could not download this track right now.');
+        });
     },
-    [showToast]
+    [audioQuality, showToast]
   );
 
   // Room management
@@ -1696,7 +1701,6 @@ export default function App() {
     (code: string) => {
       const clean = code.toUpperCase().trim();
       if (!clean) return;
-      ensureAudioAnalyser();
       const sent = sendWs({ type: 'room:join', roomCode: clean, user: profile });
       if (!sent) {
         pendingRoomJoinRef.current = clean;
@@ -1705,7 +1709,7 @@ export default function App() {
       setRightTab('chat');
       setRightPanelOpen(true);
     },
-    [ensureAudioAnalyser, profile, sendWs]
+    [profile, sendWs]
   );
 
   const handleCreateRoom = useCallback(
@@ -1783,11 +1787,10 @@ export default function App() {
 
   const handleResync = useCallback(() => {
     if (!activeRoom) return;
-    ensureAudioAnalyser();
     sendWs({ type: 'ping', clientTime: Date.now() });
     syncAudioToRoom(activeRoom.playback, undefined, true);
     showToast('Synced with room playback');
-  }, [activeRoom, ensureAudioAnalyser, sendWs, showToast, syncAudioToRoom]);
+  }, [activeRoom, sendWs, showToast, syncAudioToRoom]);
 
   const handleSaveProfile = useCallback(
     (name: string, color: string) => {
