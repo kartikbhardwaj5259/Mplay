@@ -6,7 +6,6 @@ import { formatTrackQualityLabel } from '../lib/youtube';
 import { CoverArt } from './CoverArt';
 
 interface TrackRowProps {
-  index: number;
   track: Track;
   isCurrent: boolean;
   isPlaying: boolean;
@@ -20,7 +19,6 @@ interface TrackRowProps {
 }
 
 export const TrackRow = memo(function TrackRow({
-  index,
   track,
   isCurrent,
   isPlaying,
@@ -36,7 +34,7 @@ export const TrackRow = memo(function TrackRow({
 
   return (
     <div
-      className={`track-row-virtual group grid grid-cols-[28px_40px_minmax(0,1fr)_auto] items-center gap-3 px-2.5 py-2.5 transition-colors duration-150 sm:grid-cols-[32px_42px_minmax(0,1.5fr)_minmax(0,0.8fr)_56px_auto] ${
+      className={`track-row-virtual group grid grid-cols-[44px_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2.5 transition-[background-color,transform] duration-150 active:scale-[0.992] sm:grid-cols-[44px_minmax(0,1.5fr)_minmax(0,0.8fr)_56px_auto] ${
         isCurrent ? 'bg-accent-soft' : 'hover:bg-surface/70'
       }`}
     >
@@ -44,27 +42,20 @@ export const TrackRow = memo(function TrackRow({
         type="button"
         onClick={() => onPlay(track)}
         aria-label={activePlaying ? `Pause ${track.title}` : `Play ${track.title}`}
-        className="flex h-7 w-7 items-center justify-center text-ink-subtle transition-colors hover:text-ink focus-visible:outline-2 focus-visible:outline-accent"
+        className="relative h-11 w-11 shrink-0 overflow-hidden rounded-lg border border-line bg-surface focus-visible:outline-2 focus-visible:outline-accent"
       >
-        <span className={`font-mono-tabular text-xs ${isCurrent ? 'hidden' : 'group-hover:hidden'}`}>
-          {String(index + 1).padStart(2, '0')}
-        </span>
-        <span className={isCurrent ? 'flex text-accent' : 'hidden group-hover:flex'}>
+        <CoverArt src={track.artworkUrl} alt={track.title} className="h-11 w-11" iconSize={16} />
+        <span
+          className={`absolute inset-0 flex items-center justify-center bg-black/45 text-white transition-opacity duration-150 ${
+            isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+          }`}
+        >
           {activePlaying ? (
-            <Pause size={14} fill="currentColor" />
+            <Pause size={15} fill="currentColor" />
           ) : (
-            <Play size={14} fill="currentColor" className="ml-0.5" />
+            <Play size={15} fill="currentColor" className="ml-0.5" />
           )}
         </span>
-      </button>
-
-      <button
-        type="button"
-        onClick={() => onPlay(track)}
-        aria-label={`Play ${track.title}`}
-        className="h-10 w-10 shrink-0 overflow-hidden rounded border border-line"
-      >
-        <CoverArt src={track.artworkUrl} alt={track.title} className="h-10 w-10" iconSize={16} />
       </button>
 
       <button

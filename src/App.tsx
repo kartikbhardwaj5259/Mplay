@@ -113,10 +113,18 @@ import {
   fetchGenreThumbnailsSmart,
   fetchTrendingTracksSmart,
   getCachedPlayableAudioUrl,
+  isNativeCapacitorApp,
   resolveDownloadAudioUrl,
   resolvePlayableAudioUrl,
   searchTracksSmart,
 } from './lib/mobileCatalog';
+import {
+  buildNativeMediaPayload,
+  shouldSyncPositionUpdate,
+  subscribeNativeMediaActions,
+  syncNativeMediaPosition,
+  syncNativeMediaState,
+} from './lib/nativeMediaControls';
 
 type SearchSource = 'jiosaavn' | 'all' | 'audius' | 'youtube' | 'itunes';
 
@@ -206,9 +214,11 @@ export default function App() {
   const trendingTracksCountRef = useRef(0);
   trendingTracksCountRef.current = trendingTracks.length;
 
-  // Search state
+  // Search state (native APK defaults to HD 320kbps audio for uninterrupted background playback)
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchSource, setSearchSource] = useState<SearchSource>('youtube');
+  const [searchSource, setSearchSource] = useState<SearchSource>(() =>
+    isNativeCapacitorApp() ? 'jiosaavn' : 'youtube'
+  );
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [searchError, setSearchError] = useState('');
@@ -1493,7 +1503,116 @@ export default function App() {
     showProfileModal,
   ]);
 
-  // Android / OS Media Session controls (lock-screen, notification shade, Bluetooth headsets)
+  // Native Android Foreground Service & Control Panel (Notification Shade / Lock Screen)
+  const nativePositionSyncMsRef = useRef(0);
+  const currentTrackRef = useRef(currentTrack);
+  currentTrackRef.current = currentTrack;
+  const durationRef = useRef(duration);
+  durationRef.current = duration;
+  const handleTogglePlayRef = useRef(handleTogglePlay);
+  handleTogglePlayRef.current = handleTogglePlay;
+  const handleNextRef = useRef(handleNext);
+  handleNextRef.current = handleNext;
+  const handlePrevRef = useRef(handlePrev);
+  handlePrevRef.current = handlePrev;
+  const handleSeekRef = useRef(handleSeek);
+  handleSeekRef.current = handleSeek;
+
+  useEffect(() => {
+    if (!currentTrack) {
+      nativePositionSyncMsRef.current = 0;
+      void syncNativeMediaState(null);
+      return;
+    }
+    nativePositionSyncMsRef.current = Date.now();
+    void syncNativeMediaState(
+      buildNativeMediaPayload(currentTrack, isPlaying, duration, currentTimeRef.current)
+    );
+  }, [currentTrack, duration, isPlaying]);
+
+  useEffect(() => {
+    if (!currentTrack || !isPlaying) return;
+    const now = Date.now();
+    if (!shouldSyncPositionUpdate(nativePositionSyncMsRef.current, now)) return;
+    nativePositionSyncMsRef.current = now;
+    void syncNativeMediaPosition({
+      isPlaying,
+      durationSec: duration > 0 ? duration : currentTrack.duration,
+      positionSec: currentTime,
+    });
+  }, [currentTime, currentTrack, duration, isPlaying]);
+
+  useEffect(() => {
+    return subscribeNativeMediaActions((event) => {
+      if (!currentTrackRef.current || !canControlRef.current) return;
+      switch (event.action) {
+        case 'play':
+          if (!isPlayingRef.current) handleTogglePlayRef.current();
+          break;
+        case 'pause':
+          if (isPlayingRef.current) handleTogglePlayRef.current();
+          break;
+        case 'toggle':
+          handleTogglePlayRef.current();
+          break;
+        case 'next':
+          handleNextRef.current();
+          break;
+        case 'previous':
+          handlePrevRef.current();
+          break;
+        case 'seek':
+          if (typeof event.positionSec === 'number') {
+            nativePositionSyncMsRef.current = Date.now();
+            handleSeekRef.current(event.positionSec);
+            void syncNativeMediaPosition({
+              isPlaying: isPlayingRef.current,
+              durationSec: durationRef.current || currentTrackRef.current.duration,
+              positionSec: event.positionSec,
+            });
+          }
+          break;
+      }
+    });
+  }, []);
+
+  // Keep YouTube-searched tracks playing smoothly in background on Android APK via direct HD audio handoff
+  useEffect(() => {
+    if (!isNativeCapacitorApp()) return;
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'hidden') return;
+      const cur = soloTrackRef.current;
+      if (activeRoomRef.current || !isPlayingRef.current || !cur || cur.source !== 'youtube') {
+        return;
+      }
+      const resumeAt = currentTimeRef.current;
+      const q = `${cur.title.split(/[|(]/)[0].trim()} ${cur.artist}`.trim();
+      void searchTracksSmart({ query: q, source: 'jiosaavn', limit: 1 })
+        .then((tracks) => {
+          const alt = tracks[0];
+          if (!alt || soloTrackRef.current?.id !== cur.id) return;
+          setSoloTrack({
+            ...alt,
+            artworkUrl: cur.artworkUrl || alt.artworkUrl,
+          });
+          setSoloPlaying(true);
+          window.setTimeout(() => {
+            if (audioRef.current && resumeAt > 2 && resumeAt < alt.duration) {
+              try {
+                audioRef.current.currentTime = resumeAt;
+              } catch {
+                // Metadata not ready yet
+              }
+            }
+          }, 350);
+        })
+        .catch(() => {});
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+
+  // Android / OS Media Session controls (browser & PWA lock-screen, notification shade, Bluetooth headsets)
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
@@ -2082,43 +2201,35 @@ export default function App() {
                       </div>
 
                       <div className="flex flex-col gap-5">
-                        {(() => {
-                          let runningIndex = 0;
-                          return classifiedTopTracks.map((group) => (
-                            <div key={group.id} className="flex flex-col gap-1.5">
-                              <div className="flex items-baseline justify-between px-1">
-                                <h3 className="font-display text-sm font-semibold tracking-tight text-ink">
-                                  {group.label}
-                                </h3>
-                                <span className="font-mono-tabular text-[11px] text-ink-subtle">
-                                  {group.tracks.length} {group.tracks.length === 1 ? 'song' : 'songs'}
-                                </span>
-                              </div>
-                              <div className="divide-y divide-line rounded-xl border border-line bg-panel/45">
-                                {group.tracks.map((track) => {
-                                  const rowIdx = runningIndex;
-                                  runningIndex += 1;
-                                  return (
-                                    <TrackRow
-                                      key={track.id}
-                                      index={rowIdx}
-                                      track={track}
-                                      isCurrent={currentTrack?.id === track.id}
-                                      isPlaying={isPlaying}
-                                      isLiked={likedIds.has(track.id)}
-                                      inRoom={Boolean(activeRoom)}
-                                      onPlay={handlePlayTrack}
-                                      onToggleLike={handleToggleLike}
-                                      onAddToQueue={handleAddToQueue}
-                                      onDownload={handleDownload}
-                                      onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
-                                    />
-                                  );
-                                })}
-                              </div>
+                        {classifiedTopTracks.map((group) => (
+                          <div key={group.id} className="flex flex-col gap-1.5">
+                            <div className="flex items-baseline justify-between px-1">
+                              <h3 className="font-display text-sm font-semibold tracking-tight text-ink">
+                                {group.label}
+                              </h3>
+                              <span className="font-mono-tabular text-[11px] text-ink-subtle">
+                                {group.tracks.length} {group.tracks.length === 1 ? 'song' : 'songs'}
+                              </span>
                             </div>
-                          ));
-                        })()}
+                            <div className="divide-y divide-line rounded-xl border border-line bg-panel/45">
+                              {group.tracks.map((track) => (
+                                <TrackRow
+                                  key={track.id}
+                                  track={track}
+                                  isCurrent={currentTrack?.id === track.id}
+                                  isPlaying={isPlaying}
+                                  isLiked={likedIds.has(track.id)}
+                                  inRoom={Boolean(activeRoom)}
+                                  onPlay={handlePlayTrack}
+                                  onToggleLike={handleToggleLike}
+                                  onAddToQueue={handleAddToQueue}
+                                  onDownload={handleDownload}
+                                  onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
+                                />
+                              ))}
+                            </div>
+                          </div>
+                        ))}
                       </div>
                     </div>
                   </div>
@@ -2244,10 +2355,9 @@ export default function App() {
                 </div>
               ) : (
                 <div className="divide-y divide-line pb-6">
-                  {searchResults.map((track, idx) => (
+                  {searchResults.map((track) => (
                     <TrackRow
                       key={track.id}
-                      index={idx}
                       track={track}
                       isCurrent={currentTrack?.id === track.id}
                       isPlaying={isPlaying}
@@ -2416,10 +2526,9 @@ export default function App() {
                       className="max-w-xs rounded-lg border border-line bg-panel px-3.5 py-2 text-xs text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
                     />
                     <div className="divide-y divide-line pb-6">
-                      {filteredLiked.map((track, idx) => (
+                      {filteredLiked.map((track) => (
                         <TrackRow
                           key={track.id}
-                          index={idx}
                           track={track}
                           isCurrent={currentTrack?.id === track.id}
                           isPlaying={isPlaying}

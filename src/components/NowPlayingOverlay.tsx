@@ -1,8 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type TouchEvent } from 'react';
 import {
   ChevronDown,
   Download,
-  ExternalLink,
   FastForward,
   Heart,
   ListMusic,
@@ -141,6 +140,10 @@ export function NowPlayingOverlay({
   const isFullscreen = artworkLayout === 'fullscreen';
 
   const [backdropSrc, setBackdropSrc] = useState(track.artworkUrl);
+  const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragStartYRef = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setBackdropSrc(track.artworkUrl);
@@ -162,6 +165,41 @@ export function NowPlayingOverlay({
       document.body.style.overflow = prevOverflow;
     };
   }, []);
+
+  const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, button, a')) return;
+    if (scrollContainerRef.current && scrollContainerRef.current.scrollTop > 4) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    dragStartYRef.current = touch.clientY;
+    setIsDragging(true);
+  };
+
+  const handleTouchMove = (e: TouchEvent<HTMLDivElement>) => {
+    if (dragStartYRef.current === null) return;
+    const touch = e.touches[0];
+    if (!touch) return;
+    const delta = touch.clientY - dragStartYRef.current;
+    if (delta > 0) {
+      setDragOffsetY(Math.min(delta * 0.85, 240));
+    } else {
+      setDragOffsetY(0);
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (dragStartYRef.current === null) return;
+    const shouldClose = dragOffsetY > 90;
+    dragStartYRef.current = null;
+    setIsDragging(false);
+    if (shouldClose) {
+      setDragOffsetY(0);
+      onClose();
+    } else {
+      setDragOffsetY(0);
+    }
+  };
 
   const consoleContent = (
     <div className="relative z-10 flex flex-col gap-4 sm:gap-5">
@@ -204,7 +242,7 @@ export function NowPlayingOverlay({
           >
             <Heart size={18} fill={isLiked ? 'currentColor' : 'none'} />
           </button>
-          {track.downloadable ? (
+          {track.downloadable && (
             <button
               type="button"
               onClick={() => onDownload(track)}
@@ -214,18 +252,7 @@ export function NowPlayingOverlay({
             >
               <Download size={17} />
             </button>
-          ) : track.permalink ? (
-            <a
-              href={track.permalink}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open track on YouTube"
-              title="Open on YouTube"
-              className="liquid-glass-pill flex h-10 w-10 items-center justify-center rounded-full text-ink-muted transition-all duration-150 hover:scale-105 hover:text-ink active:scale-95 focus-visible:outline-2 focus-visible:outline-accent"
-            >
-              <ExternalLink size={16} />
-            </a>
-          ) : null}
+          )}
         </div>
       </div>
 
@@ -446,7 +473,21 @@ export function NowPlayingOverlay({
       role="dialog"
       aria-modal="true"
       aria-label="Expanded Now Playing"
-      className="animate-overlay-in fixed inset-0 z-50 flex flex-col overflow-hidden bg-canvas text-ink"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={handleTouchEnd}
+      style={
+        dragOffsetY > 0
+          ? {
+              transform: `translate3d(0, ${dragOffsetY}px, 0)`,
+              opacity: Math.max(0.55, 1 - dragOffsetY / 420),
+            }
+          : undefined
+      }
+      className={`animate-overlay-in fixed inset-0 z-50 flex flex-col overflow-hidden bg-canvas text-ink will-change-transform ${
+        isDragging ? '' : 'transition-[transform,opacity] duration-200 ease-out'
+      }`}
     >
       {/* Artwork Backdrop: Atmospheric Ambient Blur for Framed Mode (default) or Full-Screen Hero Artwork */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
@@ -556,11 +597,14 @@ export function NowPlayingOverlay({
         </div>
       ) : (
         /* Framed Artwork Mode (default) */
-        <div className="relative z-10 mx-auto flex min-h-0 w-full max-w-[1060px] flex-1 flex-col items-center justify-start overflow-y-auto px-4 pt-2 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:justify-center sm:px-8 sm:py-4 lg:grid lg:grid-cols-12 lg:gap-10 lg:py-6">
-          <div className="my-auto flex w-full max-w-[270px] shrink-0 flex-col items-center sm:my-0 sm:max-w-[360px] lg:col-span-5 lg:max-w-none">
+        <div
+          ref={scrollContainerRef}
+          className="smooth-scroll-area relative z-10 mx-auto flex min-h-0 w-full max-w-[1140px] flex-1 flex-col items-center justify-start overflow-y-auto px-4 pt-1 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:justify-center sm:px-8 sm:py-4 lg:grid lg:grid-cols-12 lg:gap-10 lg:py-6"
+        >
+          <div className="mt-1 flex w-full max-w-[min(86vw,345px)] shrink-0 flex-col items-center sm:my-0 sm:max-w-[430px] lg:col-span-6 lg:max-w-[520px] lg:justify-self-center">
             <div
-              className={`relative w-full transition-transform duration-700 ease-out ${
-                isPlaying ? 'scale-100' : 'scale-[0.95]'
+              className={`relative w-full transition-transform duration-700 ease-out will-change-transform ${
+                isPlaying ? 'scale-100' : 'scale-[0.96]'
               }`}
             >
               {backdropSrc && (
@@ -575,23 +619,23 @@ export function NowPlayingOverlay({
                   }`}
                 />
               )}
-              <div className="liquid-glass-artwork-frame rounded-[32px] p-2.5 sm:p-3">
-                <div className="aspect-square w-full overflow-hidden rounded-[22px] border border-white/35 bg-surface shadow-xl ring-1 ring-white/25">
+              <div className="liquid-glass-artwork-frame rounded-[28px] p-2 sm:rounded-[34px] sm:p-3">
+                <div className="aspect-square w-full overflow-hidden rounded-[20px] border border-white/35 bg-surface shadow-xl ring-1 ring-white/25 sm:rounded-[24px]">
                   <CoverArt
                     src={track.artworkUrl}
                     alt={track.title}
                     loading="eager"
                     fetchPriority="high"
                     className="h-full w-full object-cover"
-                    iconSize={64}
+                    iconSize={76}
                   />
                 </div>
               </div>
             </div>
           </div>
 
-          <div className="relative mt-5 w-full max-w-xl lg:col-span-7 lg:mt-0 lg:max-w-none">
-            <div className="liquid-glass-card relative rounded-[32px] p-5 sm:p-7">
+          <div className="relative mt-4 w-full max-w-xl lg:col-span-6 lg:mt-0 lg:max-w-none">
+            <div className="liquid-glass-card relative rounded-[30px] p-5 sm:rounded-[32px] sm:p-7">
               <div
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 overflow-hidden rounded-[32px]"

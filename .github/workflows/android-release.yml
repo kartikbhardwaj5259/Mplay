@@ -187,7 +187,7 @@ jobs:
                   text += "org.gradle.caching=true\n"
               gp.write_text(text, encoding="utf-8")
 
-          # 2. Ensure permissions, hardware acceleration, and keyboard resize in AndroidManifest.xml
+          # 2. Ensure permissions, hardware acceleration, background media service, and keyboard resize in AndroidManifest.xml
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           if manifest.exists():
               mtext = manifest.read_text(encoding="utf-8")
@@ -195,6 +195,9 @@ jobs:
                   "android.permission.INTERNET",
                   "android.permission.ACCESS_NETWORK_STATE",
                   "android.permission.WAKE_LOCK",
+                  "android.permission.FOREGROUND_SERVICE",
+                  "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+                  "android.permission.POST_NOTIFICATIONS",
               ]
               missing = [f'    <uses-permission android:name="{p}" />' for p in perms if p not in mtext]
               if missing and "<application" in mtext:
@@ -203,34 +206,638 @@ jobs:
                   mtext = mtext.replace("<application", '<application android:hardwareAccelerated="true"', 1)
               if "android:windowSoftInputMode=" not in mtext and "<activity" in mtext:
                   mtext = mtext.replace("<activity", '<activity android:windowSoftInputMode="adjustResize"', 1)
+              service_decl = (
+                  '        <service\n'
+                  '            android:name=".MediaPlaybackService"\n'
+                  '            android:enabled="true"\n'
+                  '            android:exported="false"\n'
+                  '            android:foregroundServiceType="mediaPlayback" />'
+              )
+              if "MediaPlaybackService" not in mtext and "</application>" in mtext:
+                  mtext = mtext.replace("</application>", service_decl + "\n    </application>", 1)
               manifest.write_text(mtext, encoding="utf-8")
 
-          # 3. Enhance MainActivity.java for smooth Edge-to-Edge, third-party embed cookies, no double-overscroll, and WebView back navigation
+          # 2b. Add monochrome vector notification icon for Android MediaStyle control panel
+          drawable_dir = Path("android/app/src/main/res/drawable")
+          drawable_dir.mkdir(parents=True, exist_ok=True)
+          (drawable_dir / "ic_stat_music.xml").write_text(
+              '<vector xmlns:android="http://schemas.android.com/apk/res/android"\n'
+              '    android:width="24dp"\n'
+              '    android:height="24dp"\n'
+              '    android:viewportWidth="24"\n'
+              '    android:viewportHeight="24"\n'
+              '    android:tint="#FFFFFF">\n'
+              '    <path\n'
+              '        android:fillColor="#FFFFFFFF"\n'
+              '        android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55c-2.21,0 -4,1.79 -4,4s1.79,4 4,4s4,-1.79 4,-4V7h4V3H12z" />\n'
+              '</vector>\n',
+              encoding="utf-8",
+          )
+
+          # 3. Generate MediaPlaybackService.java, MediaControlsPlugin.java, and enhance MainActivity.java
           for main_act in Path("android/app/src/main/java").rglob("MainActivity.java"):
               orig = main_act.read_text(encoding="utf-8")
-              pkg_match = re.search(r"^\s*package\s+[\w.]+;", orig, flags=re.MULTILINE)
-              pkg_line = pkg_match.group(0).strip() if pkg_match else "package com.mplay.music;"
-              enhanced = f"""{pkg_line}
+              pkg_match = re.search(r"^\s*package\s+([\w.]+);", orig, flags=re.MULTILINE)
+              pkg_name = pkg_match.group(1) if pkg_match else "com.mplay.music"
+              pkg_dir = main_act.parent
 
+              service_code = f"""package {pkg_name};
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.app.Service;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.graphics.Bitmap;
+          import android.graphics.BitmapFactory;
+          import android.graphics.drawable.Icon;
+          import android.media.AudioAttributes;
+          import android.media.AudioFocusRequest;
+          import android.media.AudioManager;
+          import android.media.MediaMetadata;
+          import android.media.session.MediaSession;
+          import android.media.session.PlaybackState;
+          import android.net.wifi.WifiManager;
+          import android.os.Build;
+          import android.os.Handler;
+          import android.os.IBinder;
+          import android.os.Looper;
+          import android.os.PowerManager;
+          import android.os.SystemClock;
+          import java.io.InputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.util.concurrent.ExecutorService;
+          import java.util.concurrent.Executors;
+
+          public class MediaPlaybackService extends Service {{
+              public static final String CHANNEL_ID = "mplay_playback";
+              public static final int NOTIFICATION_ID = 4101;
+              public static final String ACTION_UPDATE = "{pkg_name}.MEDIA_UPDATE";
+              public static final String ACTION_POSITION = "{pkg_name}.MEDIA_POSITION";
+              public static final String ACTION_PLAY_PAUSE = "{pkg_name}.MEDIA_PLAY_PAUSE";
+              public static final String ACTION_NEXT = "{pkg_name}.MEDIA_NEXT";
+              public static final String ACTION_PREV = "{pkg_name}.MEDIA_PREV";
+              public static final String ACTION_CLEAR = "{pkg_name}.MEDIA_CLEAR";
+
+              public static volatile boolean isServiceRunning = false;
+
+              private MediaSession mediaSession;
+              private AudioManager audioManager;
+              private AudioFocusRequest audioFocusRequest;
+              private PowerManager.WakeLock wakeLock;
+              private WifiManager.WifiLock wifiLock;
+              private final ExecutorService artworkExecutor = Executors.newSingleThreadExecutor();
+              private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+              private String currentTitle = "Mplay";
+              private String currentArtist = "Ready to play";
+              private String currentAlbum = "Mplay";
+              private String currentArtworkUrl = "";
+              private String cachedArtworkUrl = "";
+              private Bitmap cachedArtwork = null;
+              private boolean currentIsPlaying = false;
+              private long currentDurationMs = 0L;
+              private long currentPositionMs = 0L;
+              private boolean pausedByFocusLoss = false;
+
+              @Override
+              public void onCreate() {{
+                  super.onCreate();
+                  isServiceRunning = true;
+                  createNotificationChannel();
+
+                  audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+                  mediaSession = new MediaSession(this, "MplayMediaSession");
+                  mediaSession.setCallback(new MediaSession.Callback() {{
+                      @Override
+                      public void onPlay() {{
+                          pausedByFocusLoss = false;
+                          MediaControlsPlugin.emitMediaAction("play", null);
+                      }}
+
+                      @Override
+                      public void onPause() {{
+                          pausedByFocusLoss = false;
+                          MediaControlsPlugin.emitMediaAction("pause", null);
+                      }}
+
+                      @Override
+                      public void onSkipToNext() {{
+                          MediaControlsPlugin.emitMediaAction("next", null);
+                      }}
+
+                      @Override
+                      public void onSkipToPrevious() {{
+                          MediaControlsPlugin.emitMediaAction("previous", null);
+                      }}
+
+                      @Override
+                      public void onSeekTo(long pos) {{
+                          MediaControlsPlugin.emitMediaAction("seek", pos / 1000.0);
+                      }}
+
+                      @Override
+                      public void onStop() {{
+                          pausedByFocusLoss = false;
+                          MediaControlsPlugin.emitMediaAction("pause", null);
+                      }}
+                  }});
+                  mediaSession.setActive(true);
+
+                  PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                  if (pm != null) {{
+                      wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Mplay:PlaybackWakeLock");
+                      wakeLock.setReferenceCounted(false);
+                  }}
+
+                  WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                  if (wm != null) {{
+                      int mode = Build.VERSION.SDK_INT >= 29
+                          ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                          : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                      wifiLock = wm.createWifiLock(mode, "Mplay:PlaybackWifiLock");
+                      wifiLock.setReferenceCounted(false);
+                  }}
+
+                  updateMediaSessionMetadata();
+                  updateMediaSessionState();
+                  promoteForeground(buildNotification());
+              }}
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {{
+                  if (intent == null) {{
+                      stopPlaybackService();
+                      return START_NOT_STICKY;
+                  }}
+
+                  String action = intent.getAction();
+                  if (ACTION_CLEAR.equals(action)) {{
+                      stopPlaybackService();
+                      return START_NOT_STICKY;
+                  }}
+                  if (ACTION_PLAY_PAUSE.equals(action)) {{
+                      pausedByFocusLoss = false;
+                      MediaControlsPlugin.emitMediaAction(currentIsPlaying ? "pause" : "play", null);
+                      return START_STICKY;
+                  }}
+                  if (ACTION_NEXT.equals(action)) {{
+                      MediaControlsPlugin.emitMediaAction("next", null);
+                      return START_STICKY;
+                  }}
+                  if (ACTION_PREV.equals(action)) {{
+                      MediaControlsPlugin.emitMediaAction("previous", null);
+                      return START_STICKY;
+                  }}
+                  if (ACTION_POSITION.equals(action)) {{
+                      boolean nextPlaying = intent.getBooleanExtra("isPlaying", currentIsPlaying);
+                      long nextDur = Math.max(0L, Math.round(intent.getDoubleExtra("durationSec", 0.0) * 1000.0));
+                      long nextPos = Math.max(0L, Math.round(intent.getDoubleExtra("positionSec", 0.0) * 1000.0));
+                      boolean playChanged = nextPlaying != currentIsPlaying;
+                      boolean durChanged = nextDur != currentDurationMs;
+                      currentIsPlaying = nextPlaying;
+                      currentDurationMs = nextDur;
+                      currentPositionMs = nextPos;
+                      syncPlaybackLocks(currentIsPlaying);
+                      if (durChanged) {{
+                          updateMediaSessionMetadata();
+                      }}
+                      updateMediaSessionState();
+                      if (playChanged) {{
+                          refreshNotification();
+                      }}
+                      return START_STICKY;
+                  }}
+
+                  // ACTION_UPDATE
+                  String title = intent.getStringExtra("title");
+                  String artist = intent.getStringExtra("artist");
+                  String album = intent.getStringExtra("album");
+                  String artworkUrl = intent.getStringExtra("artworkUrl");
+                  currentTitle = (title != null && !title.isEmpty()) ? title : "Mplay";
+                  currentArtist = (artist != null && !artist.isEmpty()) ? artist : "Unknown Artist";
+                  currentAlbum = (album != null && !album.isEmpty()) ? album : "Mplay";
+                  currentIsPlaying = intent.getBooleanExtra("isPlaying", false);
+                  currentDurationMs = Math.max(0L, Math.round(intent.getDoubleExtra("durationSec", 0.0) * 1000.0));
+                  currentPositionMs = Math.max(0L, Math.round(intent.getDoubleExtra("positionSec", 0.0) * 1000.0));
+
+                  String nextArt = artworkUrl != null ? artworkUrl : "";
+                  if (!nextArt.equals(currentArtworkUrl)) {{
+                      currentArtworkUrl = nextArt;
+                      if (nextArt.isEmpty()) {{
+                          cachedArtworkUrl = "";
+                          cachedArtwork = null;
+                      }} else if (!nextArt.equals(cachedArtworkUrl)) {{
+                          fetchArtworkAsync(nextArt);
+                      }}
+                  }}
+
+                  syncPlaybackLocks(currentIsPlaying);
+                  updateMediaSessionMetadata();
+                  updateMediaSessionState();
+                  promoteForeground(buildNotification());
+                  return START_STICKY;
+              }}
+
+              private void syncPlaybackLocks(boolean playing) {{
+                  if (playing) {{
+                      pausedByFocusLoss = false;
+                      requestAudioFocus();
+                      if (wakeLock != null && !wakeLock.isHeld()) {{
+                          wakeLock.acquire(4 * 60 * 60 * 1000L);
+                      }}
+                      if (wifiLock != null && !wifiLock.isHeld()) {{
+                          wifiLock.acquire();
+                      }}
+                  }} else {{
+                      if (wakeLock != null && wakeLock.isHeld()) {{
+                          wakeLock.release();
+                      }}
+                      if (wifiLock != null && wifiLock.isHeld()) {{
+                          wifiLock.release();
+                      }}
+                  }}
+              }}
+
+              private void requestAudioFocus() {{
+                  if (audioManager == null) return;
+                  if (audioFocusRequest == null) {{
+                      AudioAttributes attrs = new AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_MEDIA)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                          .build();
+                      audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                          .setAudioAttributes(attrs)
+                          .setAcceptsDelayedFocusGain(true)
+                          .setOnAudioFocusChangeListener(this::handleAudioFocusChange)
+                          .build();
+                  }}
+                  audioManager.requestAudioFocus(audioFocusRequest);
+              }}
+
+              private void abandonAudioFocus() {{
+                  if (audioManager != null && audioFocusRequest != null) {{
+                      audioManager.abandonAudioFocusRequest(audioFocusRequest);
+                  }}
+              }}
+
+              private void handleAudioFocusChange(int focusChange) {{
+                  if (focusChange == AudioManager.AUDIOFOCUS_LOSS || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {{
+                      if (currentIsPlaying) {{
+                          pausedByFocusLoss = (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT);
+                          MediaControlsPlugin.emitMediaAction("pause", null);
+                      }}
+                  }} else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {{
+                      if (pausedByFocusLoss) {{
+                          pausedByFocusLoss = false;
+                          MediaControlsPlugin.emitMediaAction("play", null);
+                      }}
+                  }}
+              }}
+
+              private void fetchArtworkAsync(String url) {{
+                  artworkExecutor.execute(() -> {{
+                      Bitmap bmp = null;
+                      HttpURLConnection conn = null;
+                      try {{
+                          conn = (HttpURLConnection) new URL(url).openConnection();
+                          conn.setConnectTimeout(5000);
+                          conn.setReadTimeout(5000);
+                          conn.setInstanceFollowRedirects(true);
+                          conn.connect();
+                          if (conn.getResponseCode() >= 200 && conn.getResponseCode() < 300) {{
+                              try (InputStream is = conn.getInputStream()) {{
+                                  bmp = BitmapFactory.decodeStream(is);
+                              }}
+                          }}
+                      }} catch (Exception ignored) {{
+                      }} finally {{
+                          if (conn != null) conn.disconnect();
+                      }}
+                      final Bitmap loaded = bmp;
+                      mainHandler.post(() -> {{
+                          if (!url.equals(currentArtworkUrl) || loaded == null) return;
+                          cachedArtworkUrl = url;
+                          cachedArtwork = loaded;
+                          updateMediaSessionMetadata();
+                          refreshNotification();
+                      }});
+                  }});
+              }}
+
+              private void updateMediaSessionMetadata() {{
+                  if (mediaSession == null) return;
+                  MediaMetadata.Builder builder = new MediaMetadata.Builder()
+                      .putString(MediaMetadata.METADATA_KEY_TITLE, currentTitle)
+                      .putString(MediaMetadata.METADATA_KEY_ARTIST, currentArtist)
+                      .putString(MediaMetadata.METADATA_KEY_ALBUM, currentAlbum)
+                      .putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
+                  if (cachedArtwork != null && currentArtworkUrl.equals(cachedArtworkUrl)) {{
+                      builder.putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, cachedArtwork);
+                      builder.putBitmap(MediaMetadata.METADATA_KEY_ART, cachedArtwork);
+                  }}
+                  mediaSession.setMetadata(builder.build());
+              }}
+
+              private void updateMediaSessionState() {{
+                  if (mediaSession == null) return;
+                  int state = currentIsPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+                  long actions = PlaybackState.ACTION_PLAY
+                      | PlaybackState.ACTION_PAUSE
+                      | PlaybackState.ACTION_PLAY_PAUSE
+                      | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                      | PlaybackState.ACTION_SKIP_TO_NEXT
+                      | PlaybackState.ACTION_SEEK_TO
+                      | PlaybackState.ACTION_STOP;
+                  PlaybackState playbackState = new PlaybackState.Builder()
+                      .setActions(actions)
+                      .setState(state, currentPositionMs, currentIsPlaying ? 1.0f : 0.0f, SystemClock.elapsedRealtime())
+                      .build();
+                  mediaSession.setPlaybackState(playbackState);
+              }}
+
+              private PendingIntent createServiceActionIntent(String action, int requestCode) {{
+                  Intent i = new Intent(this, MediaPlaybackService.class);
+                  i.setAction(action);
+                  return PendingIntent.getService(
+                      this,
+                      requestCode,
+                      i,
+                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+              }}
+
+              private Notification buildNotification() {{
+                  Intent openApp = new Intent(this, MainActivity.class);
+                  openApp.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                  PendingIntent contentIntent = PendingIntent.getActivity(
+                      this,
+                      100,
+                      openApp,
+                      PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                  );
+
+                  int smallIcon = getResources().getIdentifier("ic_stat_music", "drawable", getPackageName());
+                  if (smallIcon == 0) {{
+                      smallIcon = android.R.drawable.ic_media_play;
+                  }}
+
+                  Notification.Action prevAction = new Notification.Action.Builder(
+                      Icon.createWithResource(this, android.R.drawable.ic_media_previous),
+                      "Previous",
+                      createServiceActionIntent(ACTION_PREV, 101)
+                  ).build();
+
+                  Notification.Action playPauseAction = new Notification.Action.Builder(
+                      Icon.createWithResource(
+                          this,
+                          currentIsPlaying ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play
+                      ),
+                      currentIsPlaying ? "Pause" : "Play",
+                      createServiceActionIntent(ACTION_PLAY_PAUSE, 102)
+                  ).build();
+
+                  Notification.Action nextAction = new Notification.Action.Builder(
+                      Icon.createWithResource(this, android.R.drawable.ic_media_next),
+                      "Next",
+                      createServiceActionIntent(ACTION_NEXT, 103)
+                  ).build();
+
+                  Notification.Builder nb = new Notification.Builder(this, CHANNEL_ID)
+                      .setSmallIcon(smallIcon)
+                      .setContentTitle(currentTitle)
+                      .setContentText(currentArtist)
+                      .setSubText(currentAlbum)
+                      .setContentIntent(contentIntent)
+                      .setOngoing(currentIsPlaying)
+                      .setOnlyAlertOnce(true)
+                      .setVisibility(Notification.VISIBILITY_PUBLIC)
+                      .addAction(prevAction)
+                      .addAction(playPauseAction)
+                      .addAction(nextAction)
+                      .setStyle(
+                          new Notification.MediaStyle()
+                              .setMediaSession(mediaSession.getSessionToken())
+                              .setShowActionsInCompactView(0, 1, 2)
+                      );
+
+                  if (cachedArtwork != null && currentArtworkUrl.equals(cachedArtworkUrl)) {{
+                      nb.setLargeIcon(cachedArtwork);
+                  }}
+
+                  return nb.build();
+              }}
+
+              private void promoteForeground(Notification notification) {{
+                  if (Build.VERSION.SDK_INT >= 29) {{
+                      startForeground(
+                          NOTIFICATION_ID,
+                          notification,
+                          ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                      );
+                  }} else {{
+                      startForeground(NOTIFICATION_ID, notification);
+                  }}
+              }}
+
+              private void refreshNotification() {{
+                  NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                  if (nm != null) {{
+                      nm.notify(NOTIFICATION_ID, buildNotification());
+                  }}
+              }}
+
+              private void createNotificationChannel() {{
+                  if (Build.VERSION.SDK_INT >= 26) {{
+                      NotificationChannel channel = new NotificationChannel(
+                          CHANNEL_ID,
+                          "Music Playback",
+                          NotificationManager.IMPORTANCE_LOW
+                      );
+                      channel.setDescription("Playback controls for Mplay");
+                      channel.setShowBadge(false);
+                      channel.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+                      NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                      if (nm != null) {{
+                          nm.createNotificationChannel(channel);
+                      }}
+                  }}
+              }}
+
+              private void stopPlaybackService() {{
+                  currentIsPlaying = false;
+                  syncPlaybackLocks(false);
+                  abandonAudioFocus();
+                  if (mediaSession != null) {{
+                      mediaSession.setActive(false);
+                  }}
+                  stopForeground(STOP_FOREGROUND_REMOVE);
+                  stopSelf();
+              }}
+
+              @Override
+              public void onTaskRemoved(Intent rootIntent) {{
+                  if (!currentIsPlaying) {{
+                      stopPlaybackService();
+                  }}
+                  super.onTaskRemoved(rootIntent);
+              }}
+
+              @Override
+              public void onDestroy() {{
+                  isServiceRunning = false;
+                  syncPlaybackLocks(false);
+                  abandonAudioFocus();
+                  if (mediaSession != null) {{
+                      mediaSession.setActive(false);
+                      mediaSession.release();
+                      mediaSession = null;
+                  }}
+                  artworkExecutor.shutdownNow();
+                  super.onDestroy();
+              }}
+
+              @Override
+              public IBinder onBind(Intent intent) {{
+                  return null;
+              }}
+          }}
+          """
+              (pkg_dir / "MediaPlaybackService.java").write_text(service_code, encoding="utf-8")
+
+              plugin_code = f"""package {pkg_name};
+
+          import android.content.Intent;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.JSObject;
+          import com.getcapacitor.Plugin;
+          import com.getcapacitor.PluginCall;
+          import com.getcapacitor.PluginMethod;
+          import com.getcapacitor.annotation.CapacitorPlugin;
+          import java.lang.ref.WeakReference;
+
+          @CapacitorPlugin(name = "MediaControls")
+          public class MediaControlsPlugin extends Plugin {{
+              private static WeakReference<MediaControlsPlugin> activePlugin = new WeakReference<>(null);
+
+              @Override
+              public void load() {{
+                  activePlugin = new WeakReference<>(this);
+              }}
+
+              @Override
+              protected void handleOnDestroy() {{
+                  if (activePlugin.get() == this) {{
+                      activePlugin = new WeakReference<>(null);
+                  }}
+                  super.handleOnDestroy();
+              }}
+
+              @PluginMethod
+              public void updateState(PluginCall call) {{
+                  Intent intent = new Intent(getContext(), MediaPlaybackService.class);
+                  intent.setAction(MediaPlaybackService.ACTION_UPDATE);
+                  intent.putExtra("title", call.getString("title", "Mplay"));
+                  intent.putExtra("artist", call.getString("artist", "Unknown Artist"));
+                  intent.putExtra("album", call.getString("album", "Mplay"));
+                  intent.putExtra("artworkUrl", call.getString("artworkUrl", ""));
+                  intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+                  Double dur = call.getDouble("durationSec", 0.0);
+                  Double pos = call.getDouble("positionSec", 0.0);
+                  intent.putExtra("durationSec", dur != null ? dur : 0.0);
+                  intent.putExtra("positionSec", pos != null ? pos : 0.0);
+                  ContextCompat.startForegroundService(getContext(), intent);
+                  call.resolve();
+              }}
+
+              @PluginMethod
+              public void setPlaybackPosition(PluginCall call) {{
+                  if (!MediaPlaybackService.isServiceRunning) {{
+                      call.resolve();
+                      return;
+                  }}
+                  Intent intent = new Intent(getContext(), MediaPlaybackService.class);
+                  intent.setAction(MediaPlaybackService.ACTION_POSITION);
+                  intent.putExtra("isPlaying", Boolean.TRUE.equals(call.getBoolean("isPlaying", false)));
+                  Double dur = call.getDouble("durationSec", 0.0);
+                  Double pos = call.getDouble("positionSec", 0.0);
+                  intent.putExtra("durationSec", dur != null ? dur : 0.0);
+                  intent.putExtra("positionSec", pos != null ? pos : 0.0);
+                  getContext().startService(intent);
+                  call.resolve();
+              }}
+
+              @PluginMethod
+              public void clear(PluginCall call) {{
+                  if (MediaPlaybackService.isServiceRunning) {{
+                      Intent intent = new Intent(getContext(), MediaPlaybackService.class);
+                      intent.setAction(MediaPlaybackService.ACTION_CLEAR);
+                      getContext().startService(intent);
+                  }}
+                  call.resolve();
+              }}
+
+              public static void emitMediaAction(String action, Double positionSec) {{
+                  MediaControlsPlugin plugin = activePlugin.get();
+                  if (plugin == null) return;
+                  JSObject data = new JSObject();
+                  data.put("action", action);
+                  if (positionSec != null) {{
+                      data.put("positionSec", positionSec);
+                  }}
+                  plugin.notifyListeners("mediaAction", data);
+              }}
+          }}
+          """
+              (pkg_dir / "MediaControlsPlugin.java").write_text(plugin_code, encoding="utf-8")
+
+              enhanced = f"""package {pkg_name};
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Build;
           import android.os.Bundle;
           import android.view.View;
           import android.webkit.CookieManager;
+          import android.webkit.WebSettings;
           import android.webkit.WebView;
           import androidx.activity.EdgeToEdge;
           import androidx.activity.OnBackPressedCallback;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {{
               @Override
               protected void onCreate(Bundle savedInstanceState) {{
+                  registerPlugin(MediaControlsPlugin.class);
                   super.onCreate(savedInstanceState);
                   EdgeToEdge.enable(this);
+
+                  if (Build.VERSION.SDK_INT >= 33) {{
+                      if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                          != PackageManager.PERMISSION_GRANTED) {{
+                          ActivityCompat.requestPermissions(
+                              this,
+                              new String[] {{ Manifest.permission.POST_NOTIFICATIONS }},
+                              9001
+                          );
+                      }}
+                  }}
 
                   if (getBridge() != null && getBridge().getWebView() != null) {{
                       WebView webView = getBridge().getWebView();
                       webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
                       webView.setVerticalScrollBarEnabled(false);
                       webView.setHorizontalScrollBarEnabled(false);
+                      WebSettings settings = webView.getSettings();
+                      settings.setMediaPlaybackRequiresUserGesture(false);
+                      settings.setDomStorageEnabled(true);
+                      settings.setCacheMode(WebSettings.LOAD_DEFAULT);
                       CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
                   }}
 
