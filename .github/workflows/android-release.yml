@@ -36,7 +36,14 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
+
+      - name: Cache npm download cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: npm-cache-${{ runner.os }}-${{ hashFiles('package.json') }}
+          restore-keys: |
+            npm-cache-${{ runner.os }}-
 
       - name: Set up Java 21 (Temurin)
         uses: actions/setup-java@v4
@@ -44,13 +51,15 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
-      - name: Set up Android SDK & accept licenses
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Accept Android SDK licenses
         run: |
-          if [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          SDKMANAGER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            chmod +x "$SDKMANAGER" || true
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
           fi
 
       - name: Set up Gradle
@@ -114,7 +123,7 @@ jobs:
           npx cap sync android
           chmod +x android/gradlew
 
-      - name: Configure Android manifest, Gradle memory, and version metadata
+      - name: Configure Android manifest, native WebView UX, Gradle memory, and version metadata
         env:
           APP_VERSION_NAME: ${{ steps.release_meta.outputs.version_name }}
           APP_VERSION_CODE: ${{ github.run_number }}
@@ -138,7 +147,7 @@ jobs:
                   text += "org.gradle.caching=true\n"
               gp.write_text(text, encoding="utf-8")
 
-          # 2. Ensure permissions and hardware acceleration in AndroidManifest.xml
+          # 2. Ensure permissions, hardware acceleration, and keyboard resize in AndroidManifest.xml
           manifest = Path("android/app/src/main/AndroidManifest.xml")
           if manifest.exists():
               mtext = manifest.read_text(encoding="utf-8")
@@ -152,9 +161,57 @@ jobs:
                   mtext = mtext.replace("<application", "\n".join(missing) + "\n\n    <application", 1)
               if "android:hardwareAccelerated=" not in mtext and "<application" in mtext:
                   mtext = mtext.replace("<application", '<application android:hardwareAccelerated="true"', 1)
+              if "android:windowSoftInputMode=" not in mtext and "<activity" in mtext:
+                  mtext = mtext.replace("<activity", '<activity android:windowSoftInputMode="adjustResize"', 1)
               manifest.write_text(mtext, encoding="utf-8")
 
-          # 3. Stamp versionCode & versionName on app/build.gradle
+          # 3. Enhance MainActivity.java for smooth Edge-to-Edge, third-party embed cookies, no double-overscroll, and WebView back navigation
+          for main_act in Path("android/app/src/main/java").rglob("MainActivity.java"):
+              orig = main_act.read_text(encoding="utf-8")
+              pkg_match = re.search(r"^\s*package\s+[\w.]+;", orig, flags=re.MULTILINE)
+              pkg_line = pkg_match.group(0).strip() if pkg_match else "package com.mplay.music;"
+              enhanced = f"""{pkg_line}
+
+          import android.os.Bundle;
+          import android.view.View;
+          import android.webkit.CookieManager;
+          import android.webkit.WebView;
+          import androidx.activity.EdgeToEdge;
+          import androidx.activity.OnBackPressedCallback;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {{
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {{
+                  super.onCreate(savedInstanceState);
+                  EdgeToEdge.enable(this);
+
+                  if (getBridge() != null && getBridge().getWebView() != null) {{
+                      WebView webView = getBridge().getWebView();
+                      webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                      webView.setVerticalScrollBarEnabled(false);
+                      webView.setHorizontalScrollBarEnabled(false);
+                      CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
+                  }}
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {{
+                      @Override
+                      public void handleOnBackPressed() {{
+                          if (getBridge() != null && getBridge().getWebView() != null && getBridge().getWebView().canGoBack()) {{
+                              getBridge().getWebView().goBack();
+                          }} else {{
+                              setEnabled(false);
+                              getOnBackPressedDispatcher().onBackPressed();
+                              setEnabled(true);
+                          }}
+                      }}
+                  }});
+              }}
+          }}
+          """
+              main_act.write_text(enhanced, encoding="utf-8")
+
+          # 4. Stamp versionCode & versionName on app/build.gradle
           bg = Path("android/app/build.gradle")
           if bg.exists():
               btext = bg.read_text(encoding="utf-8")
