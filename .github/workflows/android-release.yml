@@ -30,15 +30,16 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Cache npm download cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.npm
           key: npm-cache-${{ runner.os }}-${{ hashFiles('package.json') }}
@@ -46,7 +47,7 @@ jobs:
             npm-cache-${{ runner.os }}-
 
       - name: Set up Java 21 (Temurin)
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: 'temurin'
           java-version: '21'
@@ -102,7 +103,7 @@ jobs:
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
       - name: Install dependencies
         run: npm install --legacy-peer-deps
@@ -312,7 +313,7 @@ jobs:
           echo "signed=${SIGN_MODE}" >> "$GITHUB_OUTPUT"
 
       - name: Upload APK workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ steps.release_meta.outputs.apk_name }}
           path: ${{ steps.release_meta.outputs.apk_name }}
@@ -320,22 +321,31 @@ jobs:
 
       - name: Publish GitHub Release
         if: steps.release_meta.outputs.should_publish == 'true'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: ${{ steps.release_meta.outputs.tag }}
-          target_commitish: ${{ github.sha }}
-          name: Mplay ${{ steps.release_meta.outputs.tag }}
-          generate_release_notes: true
-          make_latest: true
-          body: |
-            Release **${{ steps.release_meta.outputs.tag }}** of **Mplay** for Android, compiled automatically via GitHub Actions.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release_meta.outputs.tag }}
+          APK_NAME: ${{ steps.release_meta.outputs.apk_name }}
+          SIGN_MODE: ${{ steps.gradle_build.outputs.signed }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          cat > /tmp/release-notes.md <<EOF
+          Release **${TAG}** of **Mplay** for Android, compiled automatically via GitHub Actions.
 
-            ### Install on Android
-            1. Download `${{ steps.release_meta.outputs.apk_name }}` from the Assets section below.
-            2. Open the APK file on your Android device and allow installing apps from your browser/Files app if prompted.
-            3. Launch **Mplay** and enjoy smooth, full-screen liquid glass playback.
+          ### Install on Android
+          1. Download \`${APK_NAME}\` from the Assets section below.
+          2. Open the APK file on your Android device and allow installing apps from your browser/Files app if prompted.
+          3. Launch **Mplay** and enjoy smooth, full-screen liquid glass playback.
 
-            - Build type: `Release` (R8 optimized & hardware accelerated)
-            - Signing mode: `${{ steps.gradle_build.outputs.signed }}`
-          files: |
-            ${{ steps.release_meta.outputs.apk_name }}
+          - Build type: \`Release\` (R8 optimized & hardware accelerated)
+          - Signing mode: \`${SIGN_MODE}\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_NAME" --clobber
+          else
+            gh release create "$TAG" "$APK_NAME" \
+              --target "$COMMIT_SHA" \
+              --title "Mplay ${TAG}" \
+              --latest \
+              --notes-file /tmp/release-notes.md
+          fi
