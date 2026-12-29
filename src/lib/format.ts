@@ -9,7 +9,7 @@ export const COVER_ELECTRONIC = '/src/assets/images/room_cover_electronic_179776
 export const COVER_JAZZ = '/src/assets/images/room_cover_jazz_1797769339873.jpg';
 export const COVER_INDIE = '/src/assets/images/room_cover_indie_1797769340589.jpg';
 
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'oled';
 
 export const AVATAR_COLORS = [
   '#1D4ED8',
@@ -182,7 +182,7 @@ export function saveVolume(volume: number): void {
 export function loadTheme(): ThemeMode {
   try {
     const raw = localStorage.getItem(STORAGE_KEYS.theme);
-    if (raw === 'dark' || raw === 'light') return raw;
+    if (raw === 'dark' || raw === 'light' || raw === 'oled') return raw;
   } catch {
     // Ignore storage errors
   }

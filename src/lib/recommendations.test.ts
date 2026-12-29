@@ -31,7 +31,7 @@ function makeTrack(
 test('buildTasteProfile weighs liked tracks higher than older history', () => {
   const liked = [makeTrack('l1', 'Arijit Singh', 'Bollywood')];
   const history: HistoryRecord[] = [
-    { track: makeTrack('h1', 'Diljit Dosanjh', 'Punjabi'), playedAt: Date.now() },
+    { id: 'hist-1', track: makeTrack('h1', 'Diljit Dosanjh', 'Punjabi'), playedAt: Date.now() },
   ];
   const profile = buildTasteProfile({ likedTracks: liked, history });
 

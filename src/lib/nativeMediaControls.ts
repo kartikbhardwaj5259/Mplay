@@ -18,6 +18,12 @@ export interface NativeMediaStatePayload {
   positionSec: number;
 }
 
+export interface NativeEqualizerPayload {
+  enabled: boolean;
+  bands: number[];
+  bassBoost: number;
+}
+
 interface MediaControlsPluginInterface {
   updateState(options: NativeMediaStatePayload): Promise<void>;
   setPlaybackPosition(options: {
@@ -25,6 +31,8 @@ interface MediaControlsPluginInterface {
     durationSec: number;
     positionSec: number;
   }): Promise<void>;
+  setEqualizer(options: NativeEqualizerPayload): Promise<void>;
+  openExternalUrl(options: { url: string }): Promise<void>;
   clear(): Promise<void>;
   addListener(
     eventName: 'mediaAction',
@@ -47,6 +55,28 @@ function isNativeAndroidPlatform(): boolean {
   }
 }
 
+/**
+ * Upgrade known low-res thumbnail URLs (JioSaavn 50x50/150x150, iTunes 100x100, YouTube mqdefault)
+ * into crisp HD artwork for the Mini Player, Expanded Player, and Android Control Panel.
+ */
+export function upgradeArtworkToHd(rawUrl?: string | null): string {
+  if (typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (trimmed.includes('saavncdn.com')) {
+    return trimmed
+      .replace(/-\d{2,3}x\d{2,3}\.(jpg|jpeg|png|webp)(\?.*)?$/i, '-500x500.$1$2')
+      .replace(/_\d{2,3}x\d{2,3}\.(jpg|jpeg|png|webp)(\?.*)?$/i, '_500x500.$1$2');
+  }
+  if (trimmed.includes('mzstatic.com')) {
+    return trimmed.replace(/\/\d{2,3}x\d{2,3}bb\./i, '/600x600bb.');
+  }
+  if (trimmed.includes('ytimg.com')) {
+    return trimmed.replace(/\/(default|mqdefault)\.(jpg|webp)/i, '/hqdefault.$2');
+  }
+  return trimmed;
+}
+
 export function buildNativeMediaPayload(
   track: Track,
   isPlaying: boolean,
@@ -61,10 +91,8 @@ export function buildNativeMediaPayload(
     0,
     safeDuration > 0 ? Math.min(safeDuration, positionSec || 0) : positionSec || 0
   );
-  const safeArtwork =
-    typeof track.artworkUrl === 'string' && track.artworkUrl.startsWith('https://')
-      ? track.artworkUrl
-      : '';
+  const upgradedArt = upgradeArtworkToHd(track.artworkUrl);
+  const safeArtwork = upgradedArt.startsWith('https://') ? upgradedArt : '';
 
   return {
     title: track.title || 'Mplay Track',
@@ -118,6 +146,28 @@ export async function syncNativeMediaPosition(options: {
   } catch {
     // Ignore plugin errors
   }
+}
+
+export async function syncNativeEqualizer(options: NativeEqualizerPayload): Promise<void> {
+  if (!isNativeAndroidPlatform()) return;
+  try {
+    await MediaControls.setEqualizer(options);
+  } catch {
+    // Ignore plugin errors on devices without AudioEffect support
+  }
+}
+
+export async function openExternalAppUrl(url: string): Promise<boolean> {
+  if (!url) return false;
+  if (isNativeAndroidPlatform()) {
+    try {
+      await MediaControls.openExternalUrl({ url });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function subscribeNativeMediaActions(

@@ -5,7 +5,9 @@ import {
   buildNativeMediaPayload,
   shouldSyncPositionUpdate,
   subscribeNativeMediaActions,
+  syncNativeEqualizer,
   syncNativeMediaState,
+  upgradeArtworkToHd,
 } from './nativeMediaControls.ts';
 
 const SAMPLE_TRACK: Track = {
@@ -24,6 +26,21 @@ const SAMPLE_TRACK: Track = {
   isPreview: false,
   fileExt: 'm4a',
 };
+
+test('upgradeArtworkToHd upgrades low-res Saavn, iTunes, and YouTube artwork to HD', () => {
+  assert.equal(
+    upgradeArtworkToHd('https://c.saavncdn.com/123/cover-150x150.jpg'),
+    'https://c.saavncdn.com/123/cover-500x500.jpg'
+  );
+  assert.equal(
+    upgradeArtworkToHd('https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg'),
+    'https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg'
+  );
+  assert.equal(
+    upgradeArtworkToHd('https://i.ytimg.com/vi/abc123/mqdefault.jpg'),
+    'https://i.ytimg.com/vi/abc123/hqdefault.jpg'
+  );
+});
 
 test('buildNativeMediaPayload normalizes duration, clamps position, and preserves HTTPS artwork', () => {
   const payload = buildNativeMediaPayload(SAMPLE_TRACK, true, 0, 310);
@@ -59,6 +76,7 @@ test('shouldSyncPositionUpdate respects throttle interval and force flag', () =>
 test('native media helpers safely no-op outside native Android runtime', async () => {
   await syncNativeMediaState(buildNativeMediaPayload(SAMPLE_TRACK, true, 268, 12));
   await syncNativeMediaState(null);
+  await syncNativeEqualizer({ enabled: true, bands: [4, 2, 0, 2, 4], bassBoost: 30 });
   const unsub = subscribeNativeMediaActions(() => {});
   unsub();
 });

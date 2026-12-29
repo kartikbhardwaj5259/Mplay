@@ -2,12 +2,20 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ListPlus,
+  Sliders,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import { ACCENT_THEMES, type AccentThemeId } from '../lib/theme';
 import type { AudioQualityMode } from '../lib/youtube';
 import type { ThemeMode } from '../lib/format';
+import type {
+  AppearanceSettings,
+  ArtworkLayout,
+  ArtworkMotion,
+  ExpandedArtworkSize,
+  ExpandedBackdrop,
+} from '../lib/appearance';
 
 interface NowPlayingOptionsMenuProps {
   inRoom: boolean;
@@ -15,10 +23,14 @@ interface NowPlayingOptionsMenuProps {
   audioQuality: AudioQualityMode;
   theme: ThemeMode;
   accentTheme: AccentThemeId;
+  appearance: AppearanceSettings;
   onToggleAutoplay: () => void;
   onQueueSimilar: () => void;
   onChangeAudioQuality: (mode: AudioQualityMode) => void;
+  onChangeTheme: (theme: ThemeMode) => void;
   onChangeAccentTheme: (accent: AccentThemeId) => void;
+  onChangeAppearance: (patch: Partial<AppearanceSettings>) => void;
+  onOpenEqualizerSettings: () => void;
 }
 
 export function NowPlayingOptionsMenu({
@@ -27,10 +39,14 @@ export function NowPlayingOptionsMenu({
   audioQuality,
   theme,
   accentTheme,
+  appearance,
   onToggleAutoplay,
   onQueueSimilar,
   onChangeAudioQuality,
+  onChangeTheme,
   onChangeAccentTheme,
+  onChangeAppearance,
+  onOpenEqualizerSettings,
 }: NowPlayingOptionsMenuProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -56,6 +72,8 @@ export function NowPlayingOptionsMenu({
     };
   }, [open]);
 
+  const isDarkLike = theme === 'dark' || theme === 'oled';
+
   return (
     <div ref={containerRef} className="relative shrink-0">
       <button
@@ -63,9 +81,9 @@ export function NowPlayingOptionsMenu({
         onClick={() => setOpen((prev) => !prev)}
         aria-haspopup="menu"
         aria-expanded={open}
-        aria-label="More playback options"
-        title="More options"
-        className={`glass-dock flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-medium transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+        aria-label="More playback and player customization options"
+        title="Customize & options"
+        className={`glass-dock flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
           open ? 'text-accent ring-1 ring-accent/35' : 'text-ink-muted hover:text-ink'
         }`}
       >
@@ -76,13 +94,13 @@ export function NowPlayingOptionsMenu({
       {open && (
         <div
           role="menu"
-          aria-label="Playback and theme options"
-          className="absolute right-0 bottom-full z-50 mb-3 w-[272px] overflow-hidden rounded-2xl border border-line-strong bg-panel p-3 shadow-2xl"
+          aria-label="Playback and player customization options"
+          className="animate-menu-pop absolute right-0 bottom-full z-50 mb-3 max-h-[75dvh] w-[296px] overflow-y-auto rounded-2xl border border-line-strong bg-panel p-3.5 shadow-2xl"
         >
           {/* Auto-Queue & Smart Add */}
           {!inRoom && (
             <div className="flex flex-col gap-1 border-b border-line pb-2.5">
-              <p className="px-1 pb-0.5 text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
+              <p className="px-1 pb-0.5 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
                 Queue
               </p>
               <button
@@ -90,14 +108,14 @@ export function NowPlayingOptionsMenu({
                 role="menuitemcheckbox"
                 aria-checked={autoplay}
                 onClick={onToggleAutoplay}
-                className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface"
+                className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface"
               >
                 <span className="flex items-center gap-2">
                   <Sparkles size={14} className={autoplay ? 'text-accent' : 'text-ink-subtle'} />
                   <span>Auto-queue related</span>
                 </span>
                 <span
-                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                     autoplay ? 'bg-accent-soft text-accent' : 'bg-surface text-ink-subtle'
                   }`}
                 >
@@ -112,7 +130,7 @@ export function NowPlayingOptionsMenu({
                   onQueueSimilar();
                   setOpen(false);
                 }}
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs font-medium text-ink transition-colors hover:bg-surface"
+                className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface"
               >
                 <ListPlus size={14} className="text-ink-muted" />
                 <span>Add related songs to queue</span>
@@ -120,10 +138,107 @@ export function NowPlayingOptionsMenu({
             </div>
           )}
 
-          {/* Audio Quality */}
+          {/* Expanded Player Style */}
           <div className={`flex flex-col gap-2 py-2.5 ${!inRoom ? '' : 'pt-0.5'} border-b border-line`}>
-            <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
-              Audio Quality
+            <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
+              Expanded Player Style
+            </p>
+            <div className="grid grid-cols-2 gap-1 rounded-full bg-surface p-1">
+              {([
+                { id: 'framed', label: 'Framed Art' },
+                { id: 'fullscreen', label: 'Full Screen' },
+              ] as Array<{ id: ArtworkLayout; label: string }>).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={appearance.artworkLayout === opt.id}
+                  onClick={() => onChangeAppearance({ artworkLayout: opt.id })}
+                  className={`rounded-full px-2 py-1 text-[11px] font-semibold transition-all ${
+                    appearance.artworkLayout === opt.id
+                      ? 'glass-tab-active text-accent'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 rounded-full bg-surface p-1">
+              {([
+                { id: 'large', label: 'Large Art' },
+                { id: 'max', label: 'XL Max Art' },
+              ] as Array<{ id: ExpandedArtworkSize; label: string }>).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={appearance.expandedArtworkSize === opt.id}
+                  onClick={() => onChangeAppearance({ expandedArtworkSize: opt.id })}
+                  className={`rounded-full px-2 py-1 text-[11px] font-semibold transition-all ${
+                    appearance.expandedArtworkSize === opt.id
+                      ? 'glass-tab-active text-accent'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-4 gap-1 rounded-full bg-surface p-1">
+              {([
+                { id: 'ambient', label: 'Glow' },
+                { id: 'vivid', label: 'Vivid' },
+                { id: 'black', label: 'Black' },
+                { id: 'minimal', label: 'Clean' },
+              ] as Array<{ id: ExpandedBackdrop; label: string }>).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={appearance.expandedBackdrop === opt.id}
+                  onClick={() => onChangeAppearance({ expandedBackdrop: opt.id })}
+                  className={`rounded-full px-1.5 py-1 text-[10.5px] font-semibold transition-all ${
+                    appearance.expandedBackdrop === opt.id
+                      ? 'glass-tab-active text-accent'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-3 gap-1 rounded-full bg-surface p-1">
+              {([
+                { id: 'steady', label: 'Steady' },
+                { id: 'breathe', label: 'Breathe' },
+                { id: 'vinyl', label: 'Vinyl' },
+              ] as Array<{ id: ArtworkMotion; label: string }>).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={appearance.artworkMotion === opt.id}
+                  onClick={() => onChangeAppearance({ artworkMotion: opt.id })}
+                  className={`rounded-full px-2 py-1 text-[10.5px] font-semibold transition-all ${
+                    appearance.artworkMotion === opt.id
+                      ? 'glass-tab-active text-accent'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Audio Quality & Equalizer */}
+          <div className="flex flex-col gap-2 border-b border-line py-2.5">
+            <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
+              Audio & Equalizer
             </p>
             <div className="grid grid-cols-2 gap-1 rounded-full bg-surface p-1">
               <button
@@ -131,7 +246,7 @@ export function NowPlayingOptionsMenu({
                 role="menuitemradio"
                 aria-checked={audioQuality === 'hd'}
                 onClick={() => onChangeAudioQuality('hd')}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all ${
                   audioQuality === 'hd' ? 'glass-tab-active text-accent' : 'text-ink-muted hover:text-ink'
                 }`}
               >
@@ -142,25 +257,60 @@ export function NowPlayingOptionsMenu({
                 role="menuitemradio"
                 aria-checked={audioQuality === 'auto'}
                 onClick={() => onChangeAudioQuality('auto')}
-                className={`rounded-full px-2.5 py-1.5 text-[11px] font-medium transition-all ${
+                className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-all ${
                   audioQuality === 'auto' ? 'glass-tab-active text-ink' : 'text-ink-muted hover:text-ink'
                 }`}
               >
                 Auto 160k
               </button>
             </div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setOpen(false);
+                onOpenEqualizerSettings();
+              }}
+              className="flex w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface"
+            >
+              <span className="flex items-center gap-2">
+                <Sliders size={14} className="text-accent" />
+                <span>Open Audio Equalizer</span>
+              </span>
+              <span className="text-[10.5px] font-semibold text-ink-muted">Settings</span>
+            </button>
           </div>
 
-          {/* Theme Color Picker */}
+          {/* Surface Mode & Theme Color */}
           <div className="flex flex-col gap-2 pt-2.5">
-            <p className="px-1 text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">
-              Full Theme Color
+            <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
+              Theme & Accent
             </p>
-            <div className="flex items-center justify-between gap-1 px-0.5">
+            <div className="grid grid-cols-3 gap-1 rounded-full bg-surface p-1">
+              {([
+                { id: 'light', label: 'Light' },
+                { id: 'dark', label: 'Dark' },
+                { id: 'oled', label: 'Pure Black' },
+              ] as Array<{ id: ThemeMode; label: string }>).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={theme === opt.id}
+                  onClick={() => onChangeTheme(opt.id)}
+                  className={`rounded-full px-2 py-1 text-[10.5px] font-semibold transition-all whitespace-nowrap ${
+                    theme === opt.id ? 'glass-tab-active text-accent' : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center justify-between gap-1 px-0.5 pt-1">
               {ACCENT_THEMES.map((option) => {
                 const selected = accentTheme === option.id;
-                const swatch = theme === 'dark' ? option.swatchDark : option.swatchLight;
-                const checkColor = theme === 'dark' ? 'text-[#0D0E10]' : 'text-white';
+                const swatch = isDarkLike ? option.swatchDark : option.swatchLight;
+                const checkColor = isDarkLike ? 'text-[#0D0E10]' : 'text-white';
                 return (
                   <button
                     key={option.id}

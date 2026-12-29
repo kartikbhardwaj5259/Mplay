@@ -19,6 +19,8 @@ import type { Track } from '../types/music';
 import { formatDuration } from '../lib/format';
 import type { RepeatMode } from '../lib/playback';
 import { formatTrackQualityLabel } from '../lib/youtube';
+import type { MiniPlayerBg, MiniPlayerShape } from '../lib/appearance';
+import { upgradeArtworkToHd } from '../lib/nativeMediaControls';
 import {
   getStrokeDashOffset,
   pointerToProgress,
@@ -26,6 +28,7 @@ import {
   progressToTime,
 } from '../lib/seekRing';
 import { CoverArt } from './CoverArt';
+import { EqualizerBars } from './EqualizerBars';
 
 interface PlayerBarProps {
   track: Track | null;
@@ -40,6 +43,10 @@ interface PlayerBarProps {
   canControl: boolean;
   shuffle: boolean;
   repeatMode: RepeatMode;
+  miniPlayerBg?: MiniPlayerBg;
+  miniPlayerShape?: MiniPlayerShape;
+  miniPlayerSeekRing?: boolean;
+  miniPlayerCompact?: boolean;
   onTogglePlay: () => void;
   onPrev: () => void;
   onNext: () => void;
@@ -59,16 +66,6 @@ const RING_CENTER = RING_VIEW / 2;
 const RING_RADIUS = 29;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-function PlayingBars() {
-  return (
-    <span aria-hidden="true" className="flex h-3 items-end gap-[2px]">
-      <span className="h-1.5 w-[2.5px] animate-pulse rounded-full bg-white" />
-      <span className="h-3 w-[2.5px] animate-pulse rounded-full bg-white [animation-delay:150ms]" />
-      <span className="h-2 w-[2.5px] animate-pulse rounded-full bg-white [animation-delay:300ms]" />
-    </span>
-  );
-}
-
 export function PlayerBar({
   track,
   isPlaying,
@@ -82,6 +79,10 @@ export function PlayerBar({
   canControl,
   shuffle,
   repeatMode,
+  miniPlayerBg = 'hd-art',
+  miniPlayerShape = 'pill',
+  miniPlayerSeekRing = true,
+  miniPlayerCompact = false,
   onTogglePlay,
   onPrev,
   onNext,
@@ -115,6 +116,10 @@ export function PlayerBar({
   const volumePct = Math.min(100, Math.max(0, effectiveVolume * 100));
   const canSeek = Boolean(track && canControl && effectiveDuration > 0);
   const isScrubbing = draggingProgress !== null;
+  const hdArtwork = track?.artworkUrl ? upgradeArtworkToHd(track.artworkUrl) : '';
+  const hasFullBgArt = Boolean(hdArtwork && miniPlayerBg !== 'glass');
+  const radiusClass = miniPlayerShape === 'docked' ? 'rounded-2xl' : 'rounded-full';
+  const heightClass = miniPlayerCompact ? 'h-[60px] sm:h-[66px]' : 'h-[68px] sm:h-[76px]';
 
   const getProgressFromPointer = (clientX: number, clientY: number): number => {
     const el = ringRef.current;
@@ -126,8 +131,7 @@ export function PlayerBar({
   };
 
   const handleRingPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!canSeek) return;
-    // Let clicks on the inner circular artwork button bubble straight to expand Now Playing
+    if (!canSeek || !miniPlayerSeekRing) return;
     if ((e.target as HTMLElement).closest('button[data-artwork-expand]')) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture(e.pointerId);
@@ -155,26 +159,68 @@ export function PlayerBar({
 
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-30 px-2.5 pb-2.5 sm:px-5 sm:pb-3">
-      <footer className="liquid-glass-player pointer-events-auto relative mx-auto flex h-[68px] w-full max-w-[1180px] items-center justify-between gap-2 rounded-full pl-1.5 pr-2.5 transition-all duration-200 sm:h-[76px] sm:gap-4 sm:pl-2 sm:pr-4">
-        {/* Clipped decorative liquid-glass refraction & subtle album aura */}
+      <footer
+        className={`liquid-glass-player pointer-events-auto relative mx-auto flex w-full max-w-[1180px] items-center justify-between gap-2 pl-1.5 pr-2.5 transition-all duration-200 sm:gap-4 sm:pl-2 sm:pr-4 ${heightClass} ${radiusClass}`}
+      >
+        {/* Clipped HD artwork backdrop & liquid glass refraction */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 overflow-hidden rounded-full"
+          className={`pointer-events-none absolute inset-0 overflow-hidden ${radiusClass}`}
         >
-          {track?.artworkUrl && (
+          {hdArtwork && miniPlayerBg === 'hd-art' && (
+            <>
+              <img
+                src={hdArtwork}
+                alt=""
+                referrerPolicy="no-referrer"
+                className={`absolute inset-0 h-full w-full scale-105 object-cover object-center blur-[9px] saturate-150 transition-opacity duration-500 ${
+                  isPlaying ? 'opacity-60' : 'opacity-42'
+                }`}
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-white/75 via-white/62 to-white/70 dark:from-black/72 dark:via-black/58 dark:to-black/68" />
+            </>
+          )}
+          {hdArtwork && miniPlayerBg === 'vivid-art' && (
+            <>
+              <img
+                src={hdArtwork}
+                alt=""
+                referrerPolicy="no-referrer"
+                className={`absolute inset-0 h-full w-full scale-105 object-cover object-center blur-[3px] saturate-[1.85] transition-opacity duration-500 ${
+                  isPlaying ? 'opacity-85' : 'opacity-65'
+                }`}
+              />
+              <div className="absolute inset-0 bg-gradient-to-r from-black/58 via-black/42 to-black/58" />
+            </>
+          )}
+          {hdArtwork && miniPlayerBg === 'glass' && (
             <img
-              src={track.artworkUrl}
+              src={hdArtwork}
               alt=""
+              referrerPolicy="no-referrer"
               className={`absolute -left-4 top-1/2 h-36 w-36 -translate-y-1/2 rounded-full object-cover blur-3xl transition-opacity duration-500 ${
                 isPlaying ? 'opacity-32' : 'opacity-18'
               }`}
             />
           )}
           <div className="liquid-glass-sheen absolute inset-0" />
+          {/* Subtle bottom progress bar when circular seek ring is turned off */}
+          {!miniPlayerSeekRing && track && effectiveDuration > 0 && (
+            <div className="absolute inset-x-4 bottom-0 h-[2.5px] overflow-hidden rounded-full bg-ink/15 dark:bg-white/20">
+              <div
+                className="h-full rounded-full bg-accent transition-[width] duration-150"
+                style={{ width: `${Math.min(100, displayProgress * 100)}%` }}
+              />
+            </div>
+          )}
         </div>
 
         {/* Left: Circular Artwork with Interactive Seek Ring + Metadata + Quick Actions */}
-        <div className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3 md:max-w-[360px]">
+        <div
+          className={`relative z-10 flex min-w-0 flex-1 items-center gap-2.5 sm:gap-3 md:max-w-[360px] ${
+            hasFullBgArt && miniPlayerBg === 'vivid-art' ? 'text-white' : ''
+          }`}
+        >
           {track ? (
             <>
               <div
@@ -185,19 +231,19 @@ export function PlayerBar({
                 onPointerCancel={() => setDraggingProgress(null)}
                 onPointerEnter={() => setHoveringRing(true)}
                 onPointerLeave={() => setHoveringRing(false)}
-                title={canSeek ? 'Drag around artwork to seek' : undefined}
-                className={`relative flex h-[56px] w-[56px] shrink-0 touch-none items-center justify-center rounded-full sm:h-[62px] sm:w-[62px] ${
-                  canSeek ? 'cursor-pointer' : ''
-                }`}
+                title={canSeek && miniPlayerSeekRing ? 'Drag around artwork to seek' : undefined}
+                className={`relative flex shrink-0 touch-none items-center justify-center rounded-full ${
+                  miniPlayerCompact
+                    ? 'h-[48px] w-[48px] sm:h-[54px] sm:w-[54px]'
+                    : 'h-[56px] w-[56px] sm:h-[62px] sm:w-[62px]'
+                } ${canSeek && miniPlayerSeekRing ? 'cursor-pointer' : ''}`}
               >
-                {/* Live time tooltip while dragging the circular seek ring */}
                 {isScrubbing && (
                   <div className="font-mono-tabular pointer-events-none absolute -top-9 left-1/2 z-50 -translate-x-1/2 whitespace-nowrap rounded-full border border-line-strong bg-panel px-2.5 py-0.5 text-[11px] font-semibold text-accent shadow-lg">
                     {formatDuration(displayTime)} / {formatDuration(effectiveDuration)}
                   </div>
                 )}
 
-                {/* Accessible hidden range input for keyboard/screen-reader seeking */}
                 <input
                   type="range"
                   min={0}
@@ -210,93 +256,93 @@ export function PlayerBar({
                   className="sr-only"
                 />
 
-                {/* Circular Seek Ring SVG */}
-                <svg
-                  viewBox={`0 0 ${RING_VIEW} ${RING_VIEW}`}
-                  className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
-                  aria-hidden="true"
-                >
-                  <defs>
-                    <linearGradient id="playerSeekRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                      <stop offset="0%" stopColor="var(--color-accent-hex)" />
-                      <stop offset="100%" stopColor="var(--color-accent-hover-hex)" />
-                    </linearGradient>
-                  </defs>
-                  {/* Glassy base track */}
-                  <circle
-                    cx={RING_CENTER}
-                    cy={RING_CENTER}
-                    r={RING_RADIUS}
-                    fill="none"
-                    stroke="currentColor"
-                    className="text-ink/16 dark:text-white/18"
-                    strokeWidth={hoveringRing || isScrubbing ? 3.8 : 3}
-                  />
-                  {/* Soft glowing halo behind progress arc */}
-                  {displayProgress > 0 && (
+                {miniPlayerSeekRing && (
+                  <svg
+                    viewBox={`0 0 ${RING_VIEW} ${RING_VIEW}`}
+                    className="pointer-events-none absolute inset-0 h-full w-full overflow-visible"
+                    aria-hidden="true"
+                  >
+                    <defs>
+                      <linearGradient id="playerSeekRingGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                        <stop offset="0%" stopColor="var(--color-accent-hex)" />
+                        <stop offset="100%" stopColor="var(--color-accent-hover-hex)" />
+                      </linearGradient>
+                    </defs>
                     <circle
                       cx={RING_CENTER}
                       cy={RING_CENTER}
                       r={RING_RADIUS}
                       fill="none"
-                      stroke="var(--color-accent-hex)"
-                      strokeOpacity={isScrubbing ? 0.5 : 0.28}
-                      strokeWidth={isScrubbing ? 7 : 5.5}
+                      stroke="currentColor"
+                      className={miniPlayerBg === 'vivid-art' ? 'text-white/25' : 'text-ink/16 dark:text-white/18'}
+                      strokeWidth={hoveringRing || isScrubbing ? 3.8 : 3}
+                    />
+                    {displayProgress > 0 && (
+                      <circle
+                        cx={RING_CENTER}
+                        cy={RING_CENTER}
+                        r={RING_RADIUS}
+                        fill="none"
+                        stroke="var(--color-accent-hex)"
+                        strokeOpacity={isScrubbing ? 0.5 : 0.28}
+                        strokeWidth={isScrubbing ? 7 : 5.5}
+                        strokeLinecap="round"
+                        strokeDasharray={RING_CIRCUMFERENCE}
+                        strokeDashoffset={dashOffset}
+                        transform={`rotate(-90 ${RING_CENTER} ${RING_CENTER})`}
+                        className="transition-[stroke-dashoffset] duration-100"
+                      />
+                    )}
+                    <circle
+                      cx={RING_CENTER}
+                      cy={RING_CENTER}
+                      r={RING_RADIUS}
+                      fill="none"
+                      stroke="url(#playerSeekRingGrad)"
+                      strokeWidth={hoveringRing || isScrubbing ? 3.8 : 3}
                       strokeLinecap="round"
                       strokeDasharray={RING_CIRCUMFERENCE}
                       strokeDashoffset={dashOffset}
                       transform={`rotate(-90 ${RING_CENTER} ${RING_CENTER})`}
                       className="transition-[stroke-dashoffset] duration-100"
                     />
-                  )}
-                  {/* Crisp active seek arc */}
-                  <circle
-                    cx={RING_CENTER}
-                    cy={RING_CENTER}
-                    r={RING_RADIUS}
-                    fill="none"
-                    stroke="url(#playerSeekRingGrad)"
-                    strokeWidth={hoveringRing || isScrubbing ? 3.8 : 3}
-                    strokeLinecap="round"
-                    strokeDasharray={RING_CIRCUMFERENCE}
-                    strokeDashoffset={dashOffset}
-                    transform={`rotate(-90 ${RING_CENTER} ${RING_CENTER})`}
-                    className="transition-[stroke-dashoffset] duration-100"
-                  />
-                  {/* Interactive draggable knob at current playback angle */}
-                  {canSeek && (
-                    <circle
-                      cx={knob.x}
-                      cy={knob.y}
-                      r={isScrubbing ? 4.6 : hoveringRing ? 4.1 : 3.1}
-                      fill="var(--color-accent-hex)"
-                      stroke="#ffffff"
-                      strokeWidth={1.6}
-                      className="transition-[r] duration-150"
-                      style={{
-                        filter: 'drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35))',
-                      }}
-                    />
-                  )}
-                </svg>
+                    {canSeek && (
+                      <circle
+                        cx={knob.x}
+                        cy={knob.y}
+                        r={isScrubbing ? 4.6 : hoveringRing ? 4.1 : 3.1}
+                        fill="var(--color-accent-hex)"
+                        stroke="#ffffff"
+                        strokeWidth={1.6}
+                        className="transition-[r] duration-150"
+                        style={{
+                          filter: 'drop-shadow(0 1px 3px rgba(0, 0, 0, 0.35))',
+                        }}
+                      />
+                    )}
+                  </svg>
+                )}
 
-                {/* Center circular album artwork */}
                 <button
                   type="button"
                   data-artwork-expand="true"
                   onClick={onOpenNowPlaying}
                   aria-label="Expand Now Playing view"
-                  className="group relative z-10 h-[44px] w-[44px] overflow-hidden rounded-full border border-white/50 bg-surface shadow-md transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent sm:h-[49px] sm:w-[49px]"
+                  className={`group relative z-10 overflow-hidden rounded-full border border-white/50 bg-surface shadow-md transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent ${
+                    miniPlayerCompact
+                      ? 'h-[38px] w-[38px] sm:h-[42px] sm:w-[42px]'
+                      : 'h-[44px] w-[44px] sm:h-[49px] sm:w-[49px]'
+                  }`}
                 >
                   <CoverArt
-                    src={track.artworkUrl}
+                    src={hdArtwork}
                     alt={track.title}
                     className="h-full w-full object-cover"
                     iconSize={16}
                   />
                   {isPlaying && (
-                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/28 transition-opacity duration-150 group-hover:opacity-0">
-                      <PlayingBars />
+                    <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/32 text-white transition-opacity duration-150 group-hover:opacity-0">
+                      <EqualizerBars playing={true} size="sm" />
                     </span>
                   )}
                   <span
@@ -313,19 +359,35 @@ export function PlayerBar({
                 onClick={onOpenNowPlaying}
                 className="group min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-accent"
               >
-                <p className="truncate text-[13px] font-semibold leading-tight tracking-tight text-ink transition-colors group-hover:text-accent sm:text-sm">
+                <p
+                  className={`truncate text-[13px] font-bold leading-tight tracking-tight transition-colors sm:text-sm ${
+                    miniPlayerBg === 'vivid-art' && hdArtwork
+                      ? 'text-white drop-shadow-xs group-hover:text-accent'
+                      : 'text-ink group-hover:text-accent'
+                  }`}
+                >
                   {track.title}
                 </p>
-                <p className="mt-0.5 truncate text-[11px] text-ink-muted sm:text-xs">
+                <p
+                  className={`mt-0.5 truncate text-[11px] font-medium sm:text-xs ${
+                    miniPlayerBg === 'vivid-art' && hdArtwork ? 'text-white/80' : 'text-ink-muted'
+                  }`}
+                >
                   {track.artist}
                   {track.source === 'jiosaavn' || track.source === 'youtube'
                     ? ` · ${formatTrackQualityLabel(track)}`
                     : ''}
                   {track.isPreview ? ' · 30s preview' : ''}
                 </p>
-                <p className="font-mono-tabular mt-0.5 hidden text-[10px] font-medium text-ink-subtle sm:block">
-                  {formatDuration(displayTime)} / {formatDuration(effectiveDuration)}
-                </p>
+                {!miniPlayerCompact && (
+                  <p
+                    className={`font-mono-tabular mt-0.5 hidden text-[10px] font-medium sm:block ${
+                      miniPlayerBg === 'vivid-art' && hdArtwork ? 'text-white/70' : 'text-ink-subtle'
+                    }`}
+                  >
+                    {formatDuration(displayTime)} / {formatDuration(effectiveDuration)}
+                  </p>
+                )}
               </button>
 
               <div className="hidden items-center gap-0.5 sm:flex">
@@ -336,10 +398,16 @@ export function PlayerBar({
                   className={`flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
                     isLiked
                       ? 'bg-accent-soft text-accent'
+                      : miniPlayerBg === 'vivid-art' && hdArtwork
+                      ? 'text-white/80 hover:bg-white/20 hover:text-white'
                       : 'text-ink-subtle hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
                   }`}
                 >
-                  <Heart size={15} fill={isLiked ? 'currentColor' : 'none'} />
+                  <Heart
+                    size={15}
+                    fill={isLiked ? 'currentColor' : 'none'}
+                    className={isLiked ? 'animate-heart-pop' : ''}
+                  />
                 </button>
                 {track.downloadable ? (
                   <button
@@ -347,7 +415,11 @@ export function PlayerBar({
                     onClick={() => onDownload(track)}
                     aria-label="Download current track"
                     title={`Download ${track.fileExt.toUpperCase()}`}
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-subtle transition-all duration-150 hover:bg-white/30 hover:text-ink active:scale-95 focus-visible:outline-2 focus-visible:outline-accent dark:hover:bg-white/10"
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+                      miniPlayerBg === 'vivid-art' && hdArtwork
+                        ? 'text-white/80 hover:bg-white/20 hover:text-white'
+                        : 'text-ink-subtle hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
+                    }`}
                   >
                     <Download size={14} />
                   </button>
@@ -358,7 +430,11 @@ export function PlayerBar({
                     rel="noopener noreferrer"
                     aria-label="Open current track on YouTube"
                     title="Open on YouTube"
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-subtle transition-all duration-150 hover:bg-white/30 hover:text-ink active:scale-95 focus-visible:outline-2 focus-visible:outline-accent dark:hover:bg-white/10"
+                    className={`flex h-8 w-8 items-center justify-center rounded-full transition-all duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+                      miniPlayerBg === 'vivid-art' && hdArtwork
+                        ? 'text-white/80 hover:bg-white/20 hover:text-white'
+                        : 'text-ink-subtle hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
+                    }`}
                   >
                     <ExternalLink size={14} />
                   </a>
@@ -371,7 +447,7 @@ export function PlayerBar({
                 <Play size={17} className="ml-0.5 opacity-70" />
               </div>
               <div className="min-w-0">
-                <p className="truncate text-[13px] font-semibold text-ink-muted sm:text-sm">
+                <p className="truncate text-[13px] font-bold text-ink-muted sm:text-sm">
                   Nothing playing
                 </p>
                 <p className="truncate text-[11px] text-ink-subtle sm:text-xs">
@@ -382,7 +458,7 @@ export function PlayerBar({
           )}
         </div>
 
-        {/* Center: Clean Transport Controls (seek is now circular around artwork) */}
+        {/* Center: Transport Controls */}
         <div className="relative z-10 flex shrink-0 items-center justify-center gap-1.5 sm:gap-2.5">
           {!inRoom && (
             <button
@@ -393,6 +469,8 @@ export function PlayerBar({
               className={`hidden h-8 w-8 items-center justify-center rounded-full transition-all duration-150 active:scale-95 lg:flex ${
                 shuffle
                   ? 'bg-accent-soft text-accent'
+                  : miniPlayerBg === 'vivid-art' && hdArtwork
+                  ? 'text-white/80 hover:bg-white/20 hover:text-white'
                   : 'text-ink-subtle hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
               }`}
             >
@@ -405,7 +483,11 @@ export function PlayerBar({
             onClick={onPrev}
             disabled={!track || !canControl}
             aria-label="Previous track"
-            className="hidden h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-all duration-150 hover:bg-white/30 hover:text-ink active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 sm:flex dark:hover:bg-white/10"
+            className={`hidden h-9 w-9 items-center justify-center rounded-full transition-all duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 sm:flex ${
+              miniPlayerBg === 'vivid-art' && hdArtwork
+                ? 'text-white/90 hover:bg-white/20 hover:text-white'
+                : 'text-ink-muted hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
+            }`}
           >
             <SkipBack size={16} fill="currentColor" />
           </button>
@@ -433,7 +515,11 @@ export function PlayerBar({
             onClick={onNext}
             disabled={!track || !canControl}
             aria-label="Next track"
-            className="flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-all duration-150 hover:bg-white/30 hover:text-ink active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10"
+            className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${
+              miniPlayerBg === 'vivid-art' && hdArtwork
+                ? 'text-white/90 hover:bg-white/20 hover:text-white'
+                : 'text-ink-muted hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
+            }`}
           >
             <SkipForward size={16} fill="currentColor" />
           </button>
@@ -446,6 +532,8 @@ export function PlayerBar({
               className={`hidden h-8 w-8 items-center justify-center rounded-full transition-all duration-150 active:scale-95 lg:flex ${
                 repeatMode !== 'off'
                   ? 'bg-accent-soft text-accent'
+                  : miniPlayerBg === 'vivid-art' && hdArtwork
+                  ? 'text-white/80 hover:bg-white/20 hover:text-white'
                   : 'text-ink-subtle hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
               }`}
             >
@@ -454,7 +542,7 @@ export function PlayerBar({
           )}
         </div>
 
-        {/* Right: Room Sync / Volume / Sleep Timer / Expand / Queue Pill */}
+        {/* Right: Room Sync / Volume */}
         <div className="relative z-10 flex shrink-0 items-center justify-end gap-1.5 sm:gap-2 md:flex-1 md:max-w-[360px]">
           {inRoom && onResync && (
             <button
@@ -473,7 +561,11 @@ export function PlayerBar({
               type="button"
               onClick={onToggleMute}
               aria-label={isMuted || volume === 0 ? 'Unmute' : 'Mute'}
-              className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition-all hover:bg-white/30 hover:text-ink active:scale-95 dark:hover:bg-white/10"
+              className={`flex h-8 w-8 items-center justify-center rounded-full transition-all active:scale-95 ${
+                miniPlayerBg === 'vivid-art' && hdArtwork
+                  ? 'text-white/85 hover:bg-white/20 hover:text-white'
+                  : 'text-ink-muted hover:bg-white/30 hover:text-ink dark:hover:bg-white/10'
+              }`}
             >
               {isMuted || volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
@@ -501,7 +593,6 @@ export function PlayerBar({
               />
             </div>
           </div>
-
         </div>
       </footer>
     </div>

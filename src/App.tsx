@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CircleDot,
   Clock,
   Download,
   Heart,
+  Moon,
   Play,
   Radio,
   RefreshCw,
   Search,
   Settings,
+  Shuffle,
+  Sun,
   Trash2,
   Volume2,
   X,
@@ -123,19 +127,60 @@ import {
   buildNativeMediaPayload,
   shouldSyncPositionUpdate,
   subscribeNativeMediaActions,
+  syncNativeEqualizer,
   syncNativeMediaPosition,
   syncNativeMediaState,
+  upgradeArtworkToHd,
 } from './lib/nativeMediaControls';
+import {
+  createWebAudioEqualizer,
+  loadEqualizerSettings,
+  saveEqualizerSettings,
+  type EqualizerSettings,
+  type WebAudioEqualizerEngine,
+} from './lib/equalizer';
 
 type SearchSource = 'jiosaavn' | 'all' | 'audius' | 'youtube' | 'itunes';
 
-function SoundroomMark() {
+function SoundroomMark({ isPlaying = false }: { isPlaying?: boolean }) {
   return (
     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true" className="shrink-0">
-      <rect x="2" y="9" width="3" height="6" rx="1.5" className="fill-accent" />
-      <rect x="7.5" y="4" width="3" height="16" rx="1.5" className="fill-ink" />
-      <rect x="13" y="7" width="3" height="10" rx="1.5" className="fill-accent" />
-      <rect x="18.5" y="10" width="3" height="4" rx="1.5" className="fill-ink" />
+      <rect
+        x="2"
+        y="9"
+        width="3"
+        height="6"
+        rx="1.5"
+        style={{ transformOrigin: '3.5px 12px' }}
+        className={`fill-accent ${isPlaying ? 'eq-bar-1' : ''}`}
+      />
+      <rect
+        x="7.5"
+        y="4"
+        width="3"
+        height="16"
+        rx="1.5"
+        style={{ transformOrigin: '9px 12px' }}
+        className={`fill-ink ${isPlaying ? 'eq-bar-2' : ''}`}
+      />
+      <rect
+        x="13"
+        y="7"
+        width="3"
+        height="10"
+        rx="1.5"
+        style={{ transformOrigin: '14.5px 12px' }}
+        className={`fill-accent ${isPlaying ? 'eq-bar-3' : ''}`}
+      />
+      <rect
+        x="18.5"
+        y="10"
+        width="3"
+        height="4"
+        rx="1.5"
+        style={{ transformOrigin: '20px 12px' }}
+        className={`fill-ink ${isPlaying ? 'eq-bar-4' : ''}`}
+      />
     </svg>
   );
 }
@@ -155,10 +200,12 @@ export default function App() {
   const [sleepTimer, setSleepTimer] = useState<SleepTimerState>(EMPTY_SLEEP_TIMER);
   const [sleepTimerRemainingSec, setSleepTimerRemainingSec] = useState(0);
 
-  // Theme state (Light editorial default, toggleable to Obsidian dark + accent colors)
+  // Theme state (Light editorial default, toggleable to Obsidian dark or Pure Black + accent colors)
   const [theme, setTheme] = useState<ThemeMode>(() => loadTheme());
   const [accentTheme, setAccentTheme] = useState<AccentThemeId>(() => loadAccentTheme());
   const [appearance, setAppearance] = useState<AppearanceSettings>(() => loadAppearanceSettings());
+  const [equalizer, setEqualizer] = useState<EqualizerSettings>(() => loadEqualizerSettings());
+  const eqEngineRef = useRef<WebAudioEqualizerEngine | null>(null);
 
   // Navigation & layout
   const [view, setView] = useState<ClientView>('discover');
@@ -174,14 +221,18 @@ export default function App() {
   // Sync theme & accent class on document root + Android status bar theme-color
   useEffect(() => {
     const root = document.documentElement;
+    root.classList.remove('dark', 'oled');
     if (theme === 'dark') {
       root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    } else if (theme === 'oled') {
+      root.classList.add('oled');
     }
     const metaTheme = document.querySelector('meta[name="theme-color"]');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#0B101B' : '#EEF3FC');
+      metaTheme.setAttribute(
+        'content',
+        theme === 'oled' ? '#000000' : theme === 'dark' ? '#0B101B' : '#EEF3FC'
+      );
     }
     saveTheme(theme);
   }, [theme]);
@@ -195,6 +246,22 @@ export default function App() {
     applyAppearanceToDocument(appearance);
     saveAppearanceSettings(appearance);
   }, [appearance]);
+
+  useEffect(() => {
+    const engine = createWebAudioEqualizer();
+    eqEngineRef.current = engine;
+    engine.applySettings(loadEqualizerSettings());
+    return () => {
+      engine.destroy();
+      eqEngineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    saveEqualizerSettings(equalizer);
+    eqEngineRef.current?.applySettings(equalizer);
+    void syncNativeEqualizer(equalizer);
+  }, [equalizer]);
 
   const handleChangeAppearance = useCallback((patch: Partial<AppearanceSettings>) => {
     setAppearance((prev) => ({ ...prev, ...patch }));
@@ -247,6 +314,7 @@ export default function App() {
   const ytSeekNonceRef = useRef(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mainScrollRef = useRef<HTMLElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const clockOffsetRef = useRef(0); // serverNow - Date.now()
   const activeRoomCodeRef = useRef<string | null>(null);
@@ -348,6 +416,9 @@ export default function App() {
         if (src && loadedTrackIdRef.current !== loadKey) {
           audio.src = src;
           loadedTrackIdRef.current = loadKey;
+          if (!isNativeCapacitorApp()) {
+            eqEngineRef.current?.attachIfSafe(audio, src);
+          }
           audio.load();
         }
 
@@ -364,6 +435,7 @@ export default function App() {
         setCurrentTime(targetPos);
 
         if (playback.isPlaying) {
+          eqEngineRef.current?.resume();
           audio
             .play()
             .then(() => setAutoplayBlocked(false))
@@ -434,6 +506,7 @@ export default function App() {
 
     const attemptPlay = () => {
       if (cancelled) return;
+      eqEngineRef.current?.resume();
       const playPromise = audio.play();
       if (!playPromise) return;
       playPromise
@@ -454,6 +527,7 @@ export default function App() {
           const retryOnReady = () => {
             audio.removeEventListener('canplay', retryOnReady);
             if (!cancelled && soloPlayingRef.current && soloTrackRef.current?.id === soloTrack.id) {
+              eqEngineRef.current?.resume();
               void audio.play().then(() => setAutoplayBlocked(false)).catch(() => {});
             }
           };
@@ -470,6 +544,9 @@ export default function App() {
           loadedTrackIdRef.current?.startsWith(`${soloTrack.id}:`) ? audio.currentTime || 0 : 0;
         audio.src = src;
         loadedTrackIdRef.current = loadKey;
+        if (!isNativeCapacitorApp()) {
+          eqEngineRef.current?.attachIfSafe(audio, src);
+        }
         if (preservePos > 0.5) {
           const restore = () => {
             try {
@@ -538,6 +615,8 @@ export default function App() {
         !activeRoomRef.current &&
         soloPlayingRef.current &&
         hasStartedAudioRef.current &&
+        audio.currentTime > 1.2 &&
+        !audio.seeking &&
         !audio.ended &&
         Boolean(audio.currentSrc) &&
         Date.now() >= suppressAudioPauseUntilRef.current
@@ -1704,14 +1783,15 @@ export default function App() {
     }
 
     if (typeof MediaMetadata !== 'undefined') {
+      const hdArt = upgradeArtworkToHd(currentTrack.artworkUrl);
       ms.metadata = new MediaMetadata({
         title: currentTrack.title,
         artist: currentTrack.artist,
         album: currentTrack.album || 'Mplay',
-        artwork: currentTrack.artworkUrl
+        artwork: hdArt
           ? [
-              { src: currentTrack.artworkUrl, sizes: '256x256', type: 'image/jpeg' },
-              { src: currentTrack.artworkUrl, sizes: '512x512', type: 'image/jpeg' },
+              { src: hdArt, sizes: '256x256', type: 'image/jpeg' },
+              { src: hdArt, sizes: '512x512', type: 'image/jpeg' },
             ]
           : [],
       });
@@ -2033,9 +2113,70 @@ export default function App() {
     showToast(`Playing ${likedTracks.length} liked songs`);
   };
 
+  const handleShuffleLiked = () => {
+    if (likedTracks.length === 0) return;
+    const pool = [...likedTracks];
+    for (let i = pool.length - 1; i > 0; i -= 1) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    const [first, ...rest] = pool;
+    setShuffle(true);
+    saveShuffle(true);
+    handlePlayTrack(first);
+    if (activeRoom) {
+      rest.slice(0, 20).forEach((t) => sendWs({ type: 'queue:add', track: t }));
+    } else {
+      setSoloQueue(rest);
+    }
+    showToast(`Shuffling ${likedTracks.length} liked songs`);
+  };
+
+  const handleCycleTheme = useCallback(() => {
+    setTheme((prev) => {
+      const next: ThemeMode = prev === 'light' ? 'dark' : prev === 'dark' ? 'oled' : 'light';
+      const label = next === 'oled' ? 'Pure Black' : next === 'dark' ? 'Dark' : 'Light';
+      showToast(`Theme: ${label}`);
+      return next;
+    });
+  }, [showToast]);
+
   const filteredLiked = useMemo(() => filterTracks(likedTracks, likedFilter), [likedFilter, likedTracks]);
 
-  const featuredCards = trendingTracks.slice(0, 6);
+  const quickPickTracks = useMemo(
+    () =>
+      rankRecommendedTracks({
+        tracks: trendingTracks,
+        likedTracks,
+        history,
+        seenIds: new Set(),
+        seed: refreshSeed,
+        limit: 6,
+        currentTrack,
+      }),
+    [trendingTracks, likedTracks, history, currentTrack, refreshSeed]
+  );
+
+  const handlePlayQuickPicks = useCallback(() => {
+    const picks = quickPickTracks.slice(0, 6);
+    if (picks.length === 0) return;
+    const [first, ...rest] = picks;
+    if (activeRoom) {
+      if (!canControl) {
+        picks.forEach((t) => sendWs({ type: 'queue:add', track: t }));
+        showToast(`Queued ${picks.length} Quick Picks`);
+        return;
+      }
+      sendWs({ type: 'playback:load', track: first, autoPlay: true });
+      rest.forEach((t) => sendWs({ type: 'queue:add', track: t }));
+    } else {
+      autoQueuedIdsRef.current.clear();
+      setSoloQueue(rest);
+      setSoloTrack(first);
+      setSoloPlaying(true);
+    }
+    showToast(`Playing ${picks.length} Quick Picks`);
+  }, [activeRoom, canControl, quickPickTracks, sendWs, showToast]);
   const activeClassificationMode = useMemo<TrackClassificationMode>(
     () => (topTrackSort === 'auto' ? getDefaultClassificationMode(trendingTracks) : topTrackSort),
     [topTrackSort, trendingTracks]
@@ -2080,6 +2221,10 @@ export default function App() {
     setView(id);
   };
 
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+  }, [view]);
+
   return (
     <div className="glass-ambient flex h-dvh flex-col overflow-hidden bg-canvas text-ink">
       {/* Hidden Real Audio Element (Audius / iTunes direct streams) */}
@@ -2113,7 +2258,7 @@ export default function App() {
           onClick={() => handleSelectNav('discover')}
           className="flex items-center gap-2 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent sm:gap-2.5"
         >
-          <SoundroomMark />
+          <SoundroomMark isPlaying={isPlaying} />
           <span className="font-display text-base font-bold tracking-tight text-ink sm:text-lg">
             Mplay
           </span>
@@ -2121,9 +2266,24 @@ export default function App() {
 
         {/* Top-Right Round Glass Icon Buttons */}
         <nav
-          aria-label="Room, history, and settings"
+          aria-label="Theme, room, history, and settings"
           className="flex items-center gap-2"
         >
+          <button
+            type="button"
+            onClick={handleCycleTheme}
+            aria-label={`Switch theme (current: ${theme === 'oled' ? 'Pure Black' : theme})`}
+            title={`Theme: ${theme === 'oled' ? 'Pure Black' : theme === 'dark' ? 'Dark' : 'Light'} — tap to switch`}
+            className="glass-dock flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-all duration-150 hover:text-ink active:scale-[0.93] shrink-0 focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            {theme === 'light' ? (
+              <Sun size={16} />
+            ) : theme === 'dark' ? (
+              <Moon size={16} />
+            ) : (
+              <CircleDot size={16} className="text-accent" />
+            )}
+          </button>
           {topRightTabs.map((tab) => (
             <button
               key={tab.id}
@@ -2132,7 +2292,7 @@ export default function App() {
               aria-label={tab.label}
               title={tab.label}
               aria-current={tab.active ? 'page' : undefined}
-              className={`glass-dock flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 active:scale-[0.95] shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+              className={`glass-dock flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 active:scale-[0.93] shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
                 tab.active
                   ? 'glass-tab-active text-accent ring-1 ring-accent/35'
                   : 'text-ink-muted hover:text-ink'
@@ -2174,35 +2334,21 @@ export default function App() {
       {/* Main Content + Contextual Right Drawer */}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <main className="smooth-scroll-area min-h-0 flex-1 overflow-y-auto pb-24 sm:pb-28">
+          <main ref={mainScrollRef} className="smooth-scroll-area min-h-0 flex-1 overflow-y-auto pb-24 sm:pb-28">
           {/* DISCOVER VIEW */}
           {view === 'discover' && (
             <div className="animate-view-in mx-auto flex w-full max-w-6xl flex-col gap-6 px-4 py-5 sm:px-6 lg:px-8 lg:py-6">
-              {/* 4 Horizontal Genre Sections in 1 Row */}
-              <GenreShelf
-                selectedGenre={selectedGenre}
-                onSelectGenre={setSelectedGenre}
-                thumbnails={genreThumbnails}
-              />
-
-              {/* Fresh Picks & Top Tracks */}
-              <section className="flex flex-col gap-5 border-t border-line pt-5">
-
-                {/* Loading / Error / Populated States */}
+              {/* Personalized 3x2 Quick Picks First */}
+              <section className="flex flex-col gap-5">
                 {loadingTrending ? (
                   <div className="space-y-6">
-                    <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
+                    <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-3 sm:gap-4">
                       {[0, 1, 2, 3, 4, 5].map((i) => (
                         <div key={i} className="space-y-2">
-                          <div className="aspect-square w-full animate-pulse rounded-2xl bg-surface" />
+                          <div className="ui-card-radius aspect-square w-full animate-pulse bg-surface" />
                           <div className="h-3 w-3/4 animate-pulse rounded bg-surface" />
                           <div className="h-2.5 w-1/2 animate-pulse rounded bg-surface" />
                         </div>
-                      ))}
-                    </div>
-                    <div className="space-y-2">
-                      {[0, 1, 2, 3, 4].map((i) => (
-                        <div key={i} className="h-14 animate-pulse rounded-md bg-surface" />
                       ))}
                     </div>
                   </div>
@@ -2218,124 +2364,158 @@ export default function App() {
                     </button>
                   </div>
                 ) : (
-                  <div
-                    className={`flex flex-col gap-6 transition-opacity duration-200 ${
-                      refreshingTrending ? 'opacity-60' : 'opacity-100'
-                    }`}
-                  >
-                    {/* Compact Quick Picks Row */}
-                    {featuredCards.length > 0 && (
-                      <div className="flex flex-col gap-3">
-                        <div className="flex items-center justify-between gap-4">
-                          <h2 className="font-display text-lg font-semibold tracking-tight text-ink">
+                  quickPickTracks.length > 0 && (
+                    <div
+                      className={`flex flex-col gap-3.5 transition-opacity duration-200 ${
+                        refreshingTrending ? 'opacity-60' : 'opacity-100'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <h2 className="font-display text-xl font-bold tracking-tight text-ink">
                             {selectedGenre === 'All Genres' ? 'Quick Picks' : `Quick ${selectedGenre} Picks`}
                           </h2>
+                          <p className="text-xs font-medium text-ink-muted">
+                            {likedTracks.length > 0 || history.length > 0
+                              ? 'Tailored to your listening history & likes'
+                              : 'Handpicked picks for your session'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handlePlayQuickPicks}
+                            aria-label="Play all Quick Picks"
+                            className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3 py-1.5 text-xs font-bold text-white shadow-xs transition-all hover:bg-accent-hover active:scale-95 whitespace-nowrap shrink-0"
+                          >
+                            <Play size={12} fill="currentColor" />
+                            <span>Play all</span>
+                          </button>
                           <button
                             type="button"
                             onClick={handleRefreshSuggestions}
                             disabled={refreshingTrending}
                             aria-label="Suggest new songs"
-                            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-panel/80 px-3 py-1.5 text-xs font-medium text-ink-muted transition-all hover:border-accent/40 hover:text-accent active:scale-95 disabled:opacity-60"
+                            className="inline-flex items-center gap-1.5 rounded-full border border-line bg-panel/80 px-3 py-1.5 text-xs font-bold text-ink transition-all hover:border-accent/40 hover:text-accent active:scale-95 disabled:opacity-60 whitespace-nowrap shrink-0"
                           >
                             <RefreshCw
-                              size={13}
+                              size={12}
                               className={refreshingTrending ? 'animate-spin text-accent' : ''}
                             />
                             <span>New picks</span>
                           </button>
                         </div>
-                        <div className="grid grid-cols-2 gap-3.5 sm:grid-cols-3 lg:grid-cols-6">
-                          {featuredCards.map((track) => (
-                            <TrackCard
-                              key={track.id}
-                              size="md"
-                              track={track}
-                              isCurrent={currentTrack?.id === track.id}
-                              isPlaying={isPlaying}
-                              isLiked={likedIds.has(track.id)}
-                              onPlay={handlePlayTrack}
-                              onToggleLike={handleToggleLike}
-                              onAddToQueue={handleAddToQueue}
-                              onDownload={handleDownload}
-                            />
-                          ))}
-                        </div>
                       </div>
-                    )}
-
-                    {/* Classified Top Tracks */}
-                    <div className="flex flex-col gap-4 pb-6">
-                      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
-                        <div className="flex items-baseline gap-2.5">
-                          <h2 className="font-display text-xl font-semibold tracking-tight text-ink">
-                            Top Tracks
-                          </h2>
-                          <span className="font-mono-tabular text-xs text-ink-muted">
-                            {trendingTracks.length} songs
-                          </span>
-                        </div>
-
-                        <div
-                          role="group"
-                          aria-label="Classify top tracks by"
-                          className="flex flex-nowrap items-center gap-1 rounded-lg bg-surface p-1"
-                        >
-                          {CLASSIFICATION_OPTIONS.map((opt) => {
-                            const selected = activeClassificationMode === opt.id;
-                            return (
-                              <button
-                                key={opt.id}
-                                type="button"
-                                onClick={() => setTopTrackSort(opt.id)}
-                                aria-pressed={selected}
-                                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                                  selected
-                                    ? 'bg-panel text-ink shadow-xs'
-                                    : 'text-ink-muted hover:text-ink'
-                                }`}
-                              >
-                                {opt.label}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col gap-5">
-                        {classifiedTopTracks.map((group) => (
-                          <div key={group.id} className="flex flex-col gap-1.5">
-                            <div className="flex items-baseline justify-between px-1">
-                              <h3 className="font-display text-sm font-semibold tracking-tight text-ink">
-                                {group.label}
-                              </h3>
-                              <span className="font-mono-tabular text-[11px] text-ink-subtle">
-                                {group.tracks.length} {group.tracks.length === 1 ? 'song' : 'songs'}
-                              </span>
-                            </div>
-                            <div className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-panel/72 shadow-[0_12px_30px_-14px_rgba(15,23,42,0.14)] ring-1 ring-white/50 dark:bg-panel/65 dark:ring-white/6 dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)]">
-                              {group.tracks.map((track) => (
-                                <TrackRow
-                                  key={track.id}
-                                  track={track}
-                                  isCurrent={currentTrack?.id === track.id}
-                                  isPlaying={isPlaying}
-                                  isLiked={likedIds.has(track.id)}
-                                  inRoom={Boolean(activeRoom)}
-                                  onPlay={handlePlayTrack}
-                                  onToggleLike={handleToggleLike}
-                                  onAddToQueue={handleAddToQueue}
-                                  onDownload={handleDownload}
-                                  onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
-                                />
-                              ))}
-                            </div>
-                          </div>
+                      <div className="grid grid-cols-3 gap-2.5 sm:grid-cols-3 sm:gap-4">
+                        {quickPickTracks.slice(0, 6).map((track, index) => (
+                          <TrackCard
+                            key={`${refreshSeed}-${track.id}`}
+                            size="lg"
+                            hideMeta
+                            staggerIndex={index}
+                            track={track}
+                            isCurrent={currentTrack?.id === track.id}
+                            isPlaying={isPlaying}
+                            isLiked={likedIds.has(track.id)}
+                            onPlay={handlePlayTrack}
+                            onToggleLike={handleToggleLike}
+                            onAddToQueue={handleAddToQueue}
+                            onDownload={handleDownload}
+                          />
                         ))}
                       </div>
                     </div>
-                  </div>
+                  )
                 )}
               </section>
+
+              {/* Classified Top Tracks */}
+              {!loadingTrending && !trendingError && (
+                <section
+                  className={`flex flex-col gap-5 border-t border-line pt-5 transition-opacity duration-200 ${
+                    refreshingTrending ? 'opacity-60' : 'opacity-100'
+                  }`}
+                >
+                  <div className="flex flex-col gap-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
+                      <div className="flex items-baseline gap-2.5">
+                        <h2 className="font-display text-xl font-bold tracking-tight text-ink">
+                          Top Tracks
+                        </h2>
+                        <span className="font-mono-tabular text-xs font-bold text-ink-muted">
+                          {trendingTracks.length} songs
+                        </span>
+                      </div>
+
+                      <div
+                        role="group"
+                        aria-label="Classify top tracks by"
+                        className="flex flex-nowrap items-center gap-1 rounded-lg bg-surface p-1"
+                      >
+                        {CLASSIFICATION_OPTIONS.map((opt) => {
+                          const selected = activeClassificationMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setTopTrackSort(opt.id)}
+                              aria-pressed={selected}
+                              className={`rounded-md px-2.5 py-1 text-xs font-bold transition-colors whitespace-nowrap ${
+                                selected
+                                  ? 'bg-panel text-ink shadow-xs'
+                                  : 'text-ink-muted hover:text-ink'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-5">
+                      {classifiedTopTracks.map((group) => (
+                        <div key={group.id} className="flex flex-col gap-1.5">
+                          <div className="flex items-baseline justify-between px-1">
+                            <h3 className="font-display text-sm font-bold tracking-tight text-ink">
+                              {group.label}
+                            </h3>
+                            <span className="font-mono-tabular text-[11px] font-bold text-ink-subtle">
+                              {group.tracks.length} {group.tracks.length === 1 ? 'song' : 'songs'}
+                            </span>
+                          </div>
+                          <div className="divide-y divide-line overflow-visible rounded-2xl border border-line bg-panel/72 shadow-[0_12px_30px_-14px_rgba(15,23,42,0.14)] ring-1 ring-white/50 dark:bg-panel/65 dark:ring-white/6 dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)]">
+                            {group.tracks.map((track) => (
+                              <TrackRow
+                                key={track.id}
+                                track={track}
+                                isCurrent={currentTrack?.id === track.id}
+                                isPlaying={isPlaying}
+                                isLiked={likedIds.has(track.id)}
+                                inRoom={Boolean(activeRoom)}
+                                onPlay={handlePlayTrack}
+                                onToggleLike={handleToggleLike}
+                                onAddToQueue={handleAddToQueue}
+                                onDownload={handleDownload}
+                                onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </section>
+              )}
+
+              {/* Browse Genres Last After Songs */}
+              <div className="border-t border-line pt-5 pb-6">
+                <GenreShelf
+                  selectedGenre={selectedGenre}
+                  onSelectGenre={setSelectedGenre}
+                  thumbnails={genreThumbnails}
+                />
+              </div>
             </div>
           )}
 
@@ -2574,14 +2754,24 @@ export default function App() {
                   </div>
 
                   {view === 'liked' && likedTracks.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handlePlayAllLiked}
-                      className="flex h-9 items-center gap-2 rounded-lg bg-ink px-4 text-xs font-semibold text-panel hover:opacity-90 whitespace-nowrap shrink-0"
-                    >
-                      <Play size={13} fill="currentColor" />
-                      <span>Play All</span>
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleShuffleLiked}
+                        className="flex h-9 items-center gap-1.5 rounded-lg border border-line bg-panel px-3.5 text-xs font-semibold text-ink transition-all hover:bg-surface active:scale-95 whitespace-nowrap shrink-0"
+                      >
+                        <Shuffle size={13} />
+                        <span>Shuffle</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handlePlayAllLiked}
+                        className="flex h-9 items-center gap-2 rounded-lg bg-accent px-4 text-xs font-semibold text-white transition-all hover:bg-accent-hover active:scale-95 whitespace-nowrap shrink-0"
+                      >
+                        <Play size={13} fill="currentColor" />
+                        <span>Play All</span>
+                      </button>
+                    </div>
                   )}
 
                   {view === 'downloads' && downloads.length > 0 && (
@@ -2733,6 +2923,8 @@ export default function App() {
               appearance={appearance}
               onChangeAppearance={handleChangeAppearance}
               onResetAppearance={handleResetAppearance}
+              equalizer={equalizer}
+              onChangeEqualizer={setEqualizer}
               audioQuality={audioQuality}
               onChangeAudioQuality={handleChangeAudioQuality}
               autoplay={autoplay}
@@ -2777,6 +2969,10 @@ export default function App() {
             canControl={canControl}
             shuffle={shuffle}
             repeatMode={repeatMode}
+            miniPlayerBg={appearance.miniPlayerBg}
+            miniPlayerShape={appearance.miniPlayerShape}
+            miniPlayerSeekRing={appearance.miniPlayerSeekRing}
+            miniPlayerCompact={appearance.miniPlayerCompact}
             onTogglePlay={handleTogglePlay}
             onPrev={handlePrev}
             onNext={handleNext}
@@ -2880,6 +3076,8 @@ export default function App() {
       <BottomGlassNav
         view={view}
         likedCount={likedTracks.length}
+        navStyle={appearance.bottomNavStyle}
+        showLabels={appearance.showBottomNavLabels}
         onSelect={handleSelectNav}
       />
 
@@ -2901,7 +3099,7 @@ export default function App() {
           audioQuality={audioQuality}
           theme={theme}
           accentTheme={accentTheme}
-          artworkLayout={appearance.artworkLayout}
+          appearance={appearance}
           room={activeRoom}
           userId={profile.id}
           canControl={canControl}
@@ -2920,7 +3118,19 @@ export default function App() {
           onToggleAutoplay={handleToggleAutoplay}
           onQueueSimilar={() => void handleQueueSimilarNow()}
           onChangeAudioQuality={handleChangeAudioQuality}
+          onChangeTheme={setTheme}
           onChangeAccentTheme={handleChangeAccentTheme}
+          onChangeAppearance={handleChangeAppearance}
+          onOpenEqualizerSettings={() => {
+            setNowPlayingOpen(false);
+            setView('settings');
+            window.setTimeout(() => {
+              document.getElementById('settings-equalizer')?.scrollIntoView({
+                behavior: 'smooth',
+                block: 'center',
+              });
+            }, 120);
+          }}
           onToggleLike={handleToggleLike}
           onDownload={handleDownload}
           onVoteSkip={handleVoteSkip}
@@ -2957,13 +3167,15 @@ export default function App() {
 
       {/* Subtle Toast Notification */}
       {toast && (
-        <div
+        <button
+          type="button"
+          onClick={() => setToast(null)}
           role="status"
           aria-live="polite"
-          className="glass-dock pointer-events-none fixed bottom-24 left-1/2 z-50 -translate-x-1/2 rounded-full px-4 py-2 text-xs font-medium text-ink"
+          className="animate-toast-in glass-dock fixed bottom-[146px] left-1/2 z-50 max-w-[calc(100vw-2rem)] -translate-x-1/2 truncate whitespace-nowrap rounded-full px-4 py-2 text-xs font-semibold text-ink shadow-lg transition-transform active:scale-95 sm:bottom-[156px]"
         >
           {toast}
-        </div>
+        </button>
       )}
     </div>
   );

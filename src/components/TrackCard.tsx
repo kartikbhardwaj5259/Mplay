@@ -1,9 +1,11 @@
-import { memo } from 'react';
+import { memo, type CSSProperties } from 'react';
 import { Download, ExternalLink, Heart, Pause, Play, Plus } from 'lucide-react';
 import type { Track } from '../types/music';
 import { formatDuration } from '../lib/format';
 import { formatTrackQualityLabel } from '../lib/youtube';
+import { upgradeArtworkToHd } from '../lib/nativeMediaControls';
 import { CoverArt } from './CoverArt';
+import { EqualizerBars } from './EqualizerBars';
 
 interface TrackCardProps {
   track: Track;
@@ -12,6 +14,8 @@ interface TrackCardProps {
   isLiked: boolean;
   compact?: boolean;
   size?: 'md' | 'lg';
+  hideMeta?: boolean;
+  staggerIndex?: number;
   onPlay: (track: Track) => void;
   onToggleLike: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
@@ -25,6 +29,8 @@ export const TrackCard = memo(function TrackCard({
   isLiked,
   compact = false,
   size = 'lg',
+  hideMeta = false,
+  staggerIndex,
   onPlay,
   onToggleLike,
   onAddToQueue,
@@ -32,11 +38,14 @@ export const TrackCard = memo(function TrackCard({
 }: TrackCardProps) {
   const activePlaying = isCurrent && isPlaying;
   const isMid = size === 'md';
+  const hdArtwork = upgradeArtworkToHd(track.artworkUrl);
+  const genreLabel =
+    track.genre && track.genre.trim().toLowerCase() !== 'music' ? track.genre.trim() : '';
 
   if (compact) {
     return (
       <article
-        className={`group flex h-[68px] items-center gap-2.5 rounded-xl border p-2 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-sm ${
+        className={`group flex h-[72px] items-center gap-3 rounded-xl border p-2 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-sm ${
           isCurrent
             ? 'border-accent/50 bg-accent-soft/70'
             : 'border-line bg-panel/75 hover:border-line-strong hover:bg-panel'
@@ -46,10 +55,10 @@ export const TrackCard = memo(function TrackCard({
           type="button"
           onClick={() => onPlay(track)}
           aria-label={activePlaying ? `Pause ${track.title}` : `Play ${track.title}`}
-          className="relative h-12 w-12 shrink-0 overflow-hidden rounded-lg bg-surface focus-visible:outline-2 focus-visible:outline-accent"
+          className="relative h-13 w-13 shrink-0 overflow-hidden rounded-lg bg-surface focus-visible:outline-2 focus-visible:outline-accent"
         >
           <CoverArt
-            src={track.artworkUrl}
+            src={hdArtwork}
             alt={`${track.title} by ${track.artist}`}
             className="h-full w-full transition-transform duration-200 group-hover:scale-105"
             iconSize={18}
@@ -60,7 +69,7 @@ export const TrackCard = memo(function TrackCard({
             }`}
           >
             {activePlaying ? (
-              <Pause size={16} fill="currentColor" />
+              <EqualizerBars playing={true} size="sm" />
             ) : (
               <Play size={16} fill="currentColor" className="ml-0.5" />
             )}
@@ -73,19 +82,21 @@ export const TrackCard = memo(function TrackCard({
           className="flex min-w-0 flex-1 flex-col items-start text-left focus-visible:outline-2 focus-visible:outline-accent"
         >
           <h3
-            className={`w-full truncate text-[13px] font-semibold leading-tight tracking-tight transition-colors ${
+            className={`w-full truncate text-[13.5px] font-bold leading-tight tracking-tight transition-colors ${
               isCurrent ? 'text-accent' : 'text-ink group-hover:text-accent'
             }`}
           >
             {track.title}
           </h3>
-          <p className="mt-0.5 w-full truncate text-[11px] text-ink-muted">{track.artist}</p>
-          <p className="mt-0.5 flex items-center gap-1 text-[10px] text-ink-subtle">
+          <p className="mt-0.5 w-full truncate text-[11.5px] font-medium text-ink-muted">
+            {track.artist}
+          </p>
+          <p className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-ink-subtle">
             <span className="font-mono-tabular">{formatDuration(track.duration)}</span>
             {(track.source === 'jiosaavn' || track.source === 'youtube') && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-medium text-accent">HD</span>
+                <span className="font-bold text-accent">HD</span>
               </>
             )}
           </p>
@@ -105,7 +116,11 @@ export const TrackCard = memo(function TrackCard({
                 : 'text-ink-subtle opacity-0 hover:bg-surface hover:text-ink group-hover:opacity-100 focus-visible:opacity-100'
             }`}
           >
-            <Heart size={13} fill={isLiked ? 'currentColor' : 'none'} />
+            <Heart
+              size={13}
+              fill={isLiked ? 'currentColor' : 'none'}
+              className={isLiked ? 'animate-heart-pop' : ''}
+            />
           </button>
           <button
             type="button"
@@ -125,29 +140,48 @@ export const TrackCard = memo(function TrackCard({
 
   return (
     <article
+      style={
+        typeof staggerIndex === 'number'
+          ? ({ '--stagger-index': staggerIndex } as CSSProperties)
+          : undefined
+      }
       className={`group flex flex-col transition-transform duration-200 will-change-transform hover:-translate-y-0.5 active:scale-[0.985] ${
-        isMid ? 'gap-2' : 'gap-3'
-      }`}
+        typeof staggerIndex === 'number' ? 'animate-card-in' : ''
+      } ${isMid ? 'gap-1.5 sm:gap-2' : 'gap-2 sm:gap-3'}`}
     >
       <div
-        className={`relative aspect-square w-full overflow-hidden border border-line-strong/70 bg-surface shadow-[0_14px_32px_-12px_rgba(15,23,42,0.28)] ring-1 ring-white/40 transition-all duration-200 group-hover:shadow-[0_20px_42px_-12px_rgba(15,23,42,0.38)] dark:ring-white/10 dark:shadow-[0_16px_36px_-10px_rgba(0,0,0,0.65)] ${
-          isMid ? 'rounded-2xl' : 'rounded-xl'
+        onClick={() => onPlay(track)}
+        className={`ui-card-radius relative aspect-square w-full cursor-pointer overflow-hidden border bg-surface shadow-[0_14px_32px_-12px_rgba(15,23,42,0.3)] transition-all duration-200 group-hover:shadow-[0_22px_46px_-12px_rgba(15,23,42,0.42)] dark:shadow-[0_16px_36px_-10px_rgba(0,0,0,0.72)] ${
+          isCurrent
+            ? 'border-accent ring-2 ring-accent/70'
+            : 'border-line-strong/75 ring-1 ring-white/45 dark:ring-white/10'
         }`}
       >
         <CoverArt
-          src={track.artworkUrl}
+          src={hdArtwork}
           alt={`${track.title} by ${track.artist}`}
-          className="h-full w-full transition-transform duration-300 group-hover:scale-[1.03]"
-          iconSize={isMid ? 26 : 34}
+          loading="eager"
+          className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]"
+          iconSize={isMid ? 26 : 32}
         />
+
+        {activePlaying && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-2 left-2 z-10 flex items-center gap-1 rounded-full bg-black/60 px-2 py-1 text-white backdrop-blur-sm"
+          >
+            <EqualizerBars playing={true} size="sm" />
+          </div>
+        )}
+
         <div
-          className={`absolute inset-0 flex items-end justify-between bg-gradient-to-t from-black/75 via-black/15 to-transparent transition-opacity duration-150 ${
-            isMid ? 'p-2' : 'p-3'
+          className={`absolute inset-0 flex items-end justify-between bg-gradient-to-t from-black/78 via-black/15 to-transparent transition-opacity duration-150 ${
+            isMid ? 'p-1.5 sm:p-2' : 'p-2 sm:p-3'
           } ${
             activePlaying ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-within:opacity-100'
           }`}
         >
-          <div className={`flex items-center ${isMid ? 'gap-1' : 'gap-1'}`}>
+          <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={(e) => {
@@ -155,11 +189,15 @@ export const TrackCard = memo(function TrackCard({
                 onToggleLike(track);
               }}
               aria-label={isLiked ? `Unlike ${track.title}` : `Like ${track.title}`}
-              className={`flex items-center justify-center rounded-full bg-white/90 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent ${
-                isMid ? 'h-7 w-7' : 'h-8 w-8'
+              className={`flex items-center justify-center rounded-full bg-white/92 transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent ${
+                isMid ? 'h-6 w-6 sm:h-7 sm:w-7' : 'h-7 w-7 sm:h-8 sm:w-8'
               } ${isLiked ? 'text-accent' : 'text-[#111110]'}`}
             >
-              <Heart size={isMid ? 12 : 14} fill={isLiked ? 'currentColor' : 'none'} />
+              <Heart
+                size={isMid ? 11 : 13}
+                fill={isLiked ? 'currentColor' : 'none'}
+                className={isLiked ? 'animate-heart-pop' : ''}
+              />
             </button>
             <button
               type="button"
@@ -168,7 +206,7 @@ export const TrackCard = memo(function TrackCard({
                 onAddToQueue(track);
               }}
               aria-label={`Add ${track.title} to queue`}
-              className={`flex items-center justify-center rounded-full bg-white/90 text-[#111110] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent ${
+              className={`hidden items-center justify-center rounded-full bg-white/92 text-[#111110] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent sm:flex ${
                 isMid ? 'h-7 w-7' : 'h-8 w-8'
               }`}
             >
@@ -182,7 +220,7 @@ export const TrackCard = memo(function TrackCard({
                   onDownload(track);
                 }}
                 aria-label={`Download ${track.title}`}
-                className={`flex items-center justify-center rounded-full bg-white/90 text-[#111110] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent ${
+                className={`hidden items-center justify-center rounded-full bg-white/92 text-[#111110] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent sm:flex ${
                   isMid ? 'h-7 w-7' : 'h-8 w-8'
                 }`}
               >
@@ -196,7 +234,7 @@ export const TrackCard = memo(function TrackCard({
                 onClick={(e) => e.stopPropagation()}
                 aria-label={`Open ${track.title} on YouTube`}
                 title="Open on YouTube"
-                className={`flex items-center justify-center rounded-full bg-white/90 text-[#111110] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent ${
+                className={`hidden items-center justify-center rounded-full bg-white/92 text-[#111110] transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-accent sm:flex ${
                   isMid ? 'h-7 w-7' : 'h-8 w-8'
                 }`}
               >
@@ -207,16 +245,19 @@ export const TrackCard = memo(function TrackCard({
 
           <button
             type="button"
-            onClick={() => onPlay(track)}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPlay(track);
+            }}
             aria-label={activePlaying ? `Pause ${track.title}` : `Play ${track.title}`}
             className={`flex items-center justify-center rounded-full bg-accent text-white shadow-lg transition-transform duration-150 hover:scale-105 hover:bg-accent-hover focus-visible:outline-2 focus-visible:outline-white ${
-              isMid ? 'h-8 w-8' : 'h-10 w-10'
+              isMid ? 'h-7 w-7 sm:h-8 sm:w-8' : 'h-8 w-8 sm:h-10 sm:w-10'
             }`}
           >
             {activePlaying ? (
-              <Pause size={isMid ? 13 : 16} fill="currentColor" />
+              <Pause size={isMid ? 12 : 15} fill="currentColor" />
             ) : (
-              <Play size={isMid ? 13 : 16} fill="currentColor" className="ml-0.5" />
+              <Play size={isMid ? 12 : 15} fill="currentColor" className="ml-0.5" />
             )}
           </button>
         </div>
@@ -228,30 +269,38 @@ export const TrackCard = memo(function TrackCard({
         className="flex flex-col items-start gap-0.5 text-left focus-visible:outline-2 focus-visible:outline-accent"
       >
         <h3
-          className={`w-full truncate font-semibold tracking-tight transition-colors ${
-            isMid ? 'text-[13px]' : 'text-sm'
+          className={`w-full truncate font-bold tracking-tight transition-colors ${
+            isMid ? 'text-[12.5px] sm:text-[13.5px]' : 'text-[12.5px] leading-snug sm:text-[15px]'
           } ${isCurrent ? 'text-accent' : 'text-ink group-hover:text-accent'}`}
         >
           {track.title}
         </h3>
-        <p className="w-full truncate text-xs text-ink-muted">{track.artist}</p>
-        <p className="mt-0.5 flex items-center gap-1.5 text-[11px] text-ink-subtle">
-          <span className="truncate">{track.genre}</span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono-tabular shrink-0">{formatDuration(track.duration)}</span>
-          {(track.source === 'jiosaavn' || track.source === 'youtube') && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="shrink-0 font-medium text-accent">HD</span>
-            </>
-          )}
-          {track.isPreview && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="shrink-0">{formatTrackQualityLabel(track)}</span>
-            </>
-          )}
+        <p className="w-full truncate text-[11px] font-medium text-ink-muted sm:text-xs">
+          {track.artist}
         </p>
+        {!hideMeta && (
+          <p className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-ink-subtle">
+            {genreLabel && (
+              <>
+                <span className="truncate">{genreLabel}</span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
+            <span className="font-mono-tabular shrink-0">{formatDuration(track.duration)}</span>
+            {(track.source === 'jiosaavn' || track.source === 'youtube') && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0 font-bold text-accent">HD</span>
+              </>
+            )}
+            {track.isPreview && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="shrink-0">{formatTrackQualityLabel(track)}</span>
+              </>
+            )}
+          </p>
+        )}
       </button>
     </article>
   );

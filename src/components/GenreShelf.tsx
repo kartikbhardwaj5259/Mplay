@@ -77,7 +77,7 @@ export const GenreShelf = memo(function GenreShelf({
     <section aria-label="Browse music genres" className="flex flex-col gap-3">
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-baseline gap-2.5">
-          <h2 className="font-display text-lg font-semibold tracking-tight text-ink">
+          <h2 className="font-display text-lg font-bold tracking-tight text-ink">
             Browse Genres
           </h2>
           {selectedGenre !== 'All Genres' && (
@@ -124,7 +124,7 @@ export const GenreShelf = memo(function GenreShelf({
 
       {/* 4 genre sections horizontally in 1 row on desktop, 2x2 on mobile */}
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-        {visibleGenres.map((genre) => {
+        {visibleGenres.map((genre, index) => {
           const isActive = selectedGenre === genre.id;
           const thumb = thumbnails?.[genre.id];
           const hasArtwork = Boolean(thumb?.artworkUrl) && !brokenImages[genre.id];
@@ -134,12 +134,13 @@ export const GenreShelf = memo(function GenreShelf({
 
           return (
             <button
-              key={genre.id}
+              key={`${page}-${expanded}-${genre.id}`}
               type="button"
               onClick={() => handleSelect(genre.id)}
               aria-pressed={isActive}
               title={cardTitle}
-              className={`group relative flex h-[106px] flex-col justify-between overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_18px_38px_-12px_rgba(15,23,42,0.34)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-accent sm:h-[118px] ${
+              style={{ ['--stagger-index' as string]: index }}
+              className={`animate-card-in ui-card-radius group relative flex h-[106px] flex-col justify-between overflow-hidden border p-3.5 text-left transition-all duration-200 hover:-translate-y-0.5 hover:shadow-[0_18px_38px_-12px_rgba(15,23,42,0.34)] active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-accent sm:h-[118px] ${
                 isActive
                   ? 'border-accent ring-2 ring-accent/45 shadow-[0_16px_34px_-10px_rgba(15,23,42,0.36)]'
                   : 'border-white/45 shadow-[0_10px_24px_-10px_rgba(15,23,42,0.24)] ring-1 ring-black/5 hover:border-white/75 dark:border-white/15 dark:shadow-[0_12px_28px_-10px_rgba(0,0,0,0.6)]'
