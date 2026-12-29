@@ -121,6 +121,15 @@ export type ServerToClientEvent =
   | { type: 'pong'; clientTime: number; serverNow: number };
 
 export type ClientToServerEvent =
+  | {
+      type: 'room:create';
+      name?: string;
+      description?: string;
+      isPublic?: boolean;
+      hostOnlyControls?: boolean;
+      initialTrack?: Track | null;
+      user: UserProfile;
+    }
   | { type: 'room:join'; roomCode: string; user: UserProfile }
   | { type: 'room:leave' }
   | { type: 'user:update'; user: Pick<UserProfile, 'name' | 'color'> }

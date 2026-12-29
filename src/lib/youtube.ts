@@ -194,6 +194,24 @@ export function getYouTubeGenreQueries(genre: string): string[] {
     ],
     latin: ['top latin pop reggaeton hit songs'],
     world: ['trending Indian global fusion songs'],
+    'internet hits': [
+      'viral trending reels songs Hindi English 2025 2026',
+      'most popular viral internet songs right now',
+      'trending Instagram reels music global viral hits',
+      'top viral songs on YouTube internet chart',
+    ],
+    'global pop': [
+      'Billie Eilish Sabrina Carpenter Weeknd global pop hits',
+      'Dua Lipa Bruno Mars Taylor Swift top chart songs',
+    ],
+    'indie acoustic': [
+      'Anuv Jain Prateek Kuhad Zaeden acoustic songs',
+      'Aditya Rikhari Mitraz indie acoustic Hindi hits',
+    ],
+    'party remixes': [
+      'DJ Chetas Bollywood party remix mashup songs',
+      'trending club dance remix Hindi Punjabi songs',
+    ],
   };
   return (
     map[normalized] || [

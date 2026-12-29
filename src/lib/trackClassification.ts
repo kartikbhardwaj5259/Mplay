@@ -140,3 +140,13 @@ export function classifyTopTracks(
   if (fresh.length > 0) groups.push({ id: 'hits-fresh', label: 'Rising Picks', tracks: fresh });
   return groups;
 }
+
+export function chunkTracksIntoColumns(tracks: Track[], rowsPerColumn = 5): Track[][] {
+  if (tracks.length === 0) return [];
+  const size = Math.max(1, Math.floor(rowsPerColumn));
+  const columns: Track[][] = [];
+  for (let i = 0; i < tracks.length; i += size) {
+    columns.push(tracks.slice(i, i + size));
+  }
+  return columns;
+}

@@ -68,6 +68,7 @@ const GENRES = [
   'All Genres',
   'Bollywood',
   'Punjabi',
+  'Internet Hits',
   'Hindi Pop',
   'Tamil',
   'Telugu',
@@ -78,6 +79,9 @@ const GENRES = [
   'Ghazal',
   'Devotional',
   'Electronic',
+  'Global Pop',
+  'Indie Acoustic',
+  'Party Remixes',
   'Classical',
   'Rock',
   'Pop',
@@ -197,9 +201,20 @@ function sanitizeText(value: unknown, maxLen: number): string {
 
 function sanitizeRoomCode(raw: unknown): string {
   if (typeof raw !== 'string') return '';
-  const upper = raw.toUpperCase().trim();
+  const upper = raw.toUpperCase().trim().replace(/\s+/g, '');
   if (!/^[A-Z0-9-]{3,16}$/.test(upper)) return '';
   return upper;
+}
+
+function findRoomByCode(raw: unknown): InternalRoom | undefined {
+  const code = sanitizeRoomCode(raw);
+  if (!code) return undefined;
+  const exact = rooms.get(code);
+  if (exact) return exact;
+  if (!code.includes('-')) {
+    return rooms.get(`SR-${code}`);
+  }
+  return undefined;
 }
 
 function sanitizeHexColor(raw: unknown): string {
@@ -547,7 +562,7 @@ async function fetchJioSaavnTrending(
   excludeIds?: ReadonlySet<string>
 ): Promise<Track[]> {
   const queries = getSaavnGenreQueries(genre);
-  const safeLimit = Math.min(Math.max(limit, 1), 40);
+  const safeLimit = Math.min(Math.max(limit, 1), 60);
   const targetGenre = genre === 'All Genres' ? 'All Genres' : genre;
 
   if (seed !== undefined && queries.length > 1) {
@@ -814,18 +829,64 @@ async function fetchYouTubeTrending(
   seed?: number,
   excludeIds?: ReadonlySet<string>
 ): Promise<Track[]> {
-  const safeLimit = Math.min(Math.max(limit, 1), 40);
+  const safeLimit = Math.min(Math.max(limit, 1), 60);
+  const normalized = genre.trim().toLowerCase();
+
+  if (normalized === 'all genres') {
+    const featuredGenres = ['Bollywood', 'Punjabi', 'Internet Hits', 'Hindi Pop', 'Lo-Fi', 'Global Pop'];
+    const rotation = pickQueryIndex(seed ?? 0, 3);
+    const chosenGenres = [
+      'Bollywood',
+      'Punjabi',
+      'Internet Hits',
+      featuredGenres[(3 + rotation) % featuredGenres.length],
+    ];
+    const perGenreTarget = Math.max(10, Math.ceil(safeLimit / chosenGenres.length) + 2);
+
+    const settled = await Promise.allSettled(
+      chosenGenres.map(async (g) => {
+        const queries = getYouTubeGenreQueries(g);
+        const q = queries[pickQueryIndex(seed ?? 0, queries.length)];
+        const items = await searchYouTubeMusic(q, perGenreTarget, g, true);
+        return items.slice(0, perGenreTarget);
+      })
+    );
+
+    const collected: Track[] = [];
+    for (const r of settled) {
+      if (r.status === 'fulfilled') collected.push(...r.value);
+    }
+
+    const deduped = dedupeTracks(collected);
+    if (deduped.length === 0) return [];
+
+    if (seed !== undefined) {
+      return rotateFreshTracks({
+        tracks: deduped,
+        seenIds: excludeIds ?? new Set<string>(),
+        seed,
+        limit: safeLimit,
+      });
+    }
+    return deduped.slice(0, safeLimit);
+  }
+
   const queries = getYouTubeGenreQueries(genre);
-  const defaultGenre = genre === 'All Genres' ? 'Music' : genre;
+  const defaultGenre = genre;
   const startIdx = pickQueryIndex(seed ?? 0, queries.length);
+  const secondIdx = pickQueryIndex((seed ?? 0) + 1, queries.length);
   const primaryQuery = queries[startIdx];
-  const chartPlaylistId = YT_CHART_PLAYLIST_BY_GENRE[genre.trim().toLowerCase()];
+  const secondaryQuery = queries.length > 1 && secondIdx !== startIdx ? queries[secondIdx] : null;
+  const chartPlaylistId = YT_CHART_PLAYLIST_BY_GENRE[normalized];
 
   const tasks: Array<Promise<Track[]>> = [
-    searchYouTubeMusic(primaryQuery, Math.max(safeLimit, 20), defaultGenre, true),
+    searchYouTubeMusic(primaryQuery, Math.min(28, safeLimit), defaultGenre, true),
   ];
+  if (secondaryQuery) {
+    tasks.push(searchYouTubeMusic(secondaryQuery, 20, defaultGenre, true));
+  }
   if (chartPlaylistId) {
-    tasks.push(fetchYouTubeMusicPlaylist(chartPlaylistId, defaultGenre, Math.max(safeLimit, 20)));
+    tasks.push(fetchYouTubeMusicPlaylist(chartPlaylistId, defaultGenre, Math.min(28, safeLimit)));
   }
 
   const settled = await Promise.allSettled(tasks);
@@ -1241,6 +1302,9 @@ app.use(express.json({ limit: '256kb' }));
 const ALLOWED_ORIGINS = new Set([
   'https://localhost',
   'http://localhost',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000',
+  'http://localhost:5173',
   'capacitor://localhost',
 ]);
 
@@ -1631,17 +1695,21 @@ app.get('/api/rooms', (_req, res) => {
   res.json({ rooms: getPublicRoomSummaries() });
 });
 
-app.post('/api/rooms', (req: Request, res: Response) => {
-  const name = sanitizeText(req.body?.name, 60);
-  const description = sanitizeText(req.body?.description, 160);
-  const isPublic = req.body?.isPublic !== false;
-  const hostOnlyControls = Boolean(req.body?.hostOnlyControls);
-  const initialTrack = validateTrack(req.body?.initialTrack);
-
-  if (!name || name.length < 2) {
-    res.status(400).json({ error: 'Room name must be at least 2 characters.' });
-    return;
-  }
+function createInternalRoom(payload: {
+  name?: unknown;
+  hostName?: unknown;
+  description?: unknown;
+  isPublic?: unknown;
+  hostOnlyControls?: unknown;
+  initialTrack?: unknown;
+}): InternalRoom {
+  const rawName = sanitizeText(payload?.name, 60);
+  const hostName = sanitizeText(payload?.hostName, 24);
+  const name = rawName.length >= 2 ? rawName : hostName ? `${hostName}'s Room` : 'Listen Together Room';
+  const description = sanitizeText(payload?.description, 160);
+  const isPublic = payload?.isPublic !== false;
+  const hostOnlyControls = Boolean(payload?.hostOnlyControls);
+  const initialTrack = validateTrack(payload?.initialTrack);
 
   let code = generateRoomCode();
   while (rooms.has(code)) {
@@ -1678,7 +1746,11 @@ app.post('/api/rooms', (req: Request, res: Response) => {
   rooms.set(code, room);
   schedulePersistRooms();
   broadcastRoomSummaries();
+  return room;
+}
 
+app.post('/api/rooms', (req: Request, res: Response) => {
+  const room = createInternalRoom(req.body ?? {});
   res.status(201).json({ room: toRoomState(room) });
 });
 
@@ -1688,7 +1760,7 @@ app.get('/api/rooms/:code', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Invalid room code' });
     return;
   }
-  const room = rooms.get(code);
+  const room = findRoomByCode(code);
   if (!room) {
     res.status(404).json({ error: 'Room not found' });
     return;
@@ -1732,9 +1804,44 @@ wss.on('connection', (ws) => {
       return;
     }
 
+    if (msg.type === 'room:create') {
+      const rawUser = msg.user;
+      const userId = sanitizeText(rawUser?.id, 64) || crypto.randomUUID();
+      const userName = sanitizeText(rawUser?.name, 32) || 'Listener';
+      const userColor = sanitizeHexColor(rawUser?.color);
+
+      const room = createInternalRoom({
+        name: msg.name,
+        hostName: userName,
+        description: msg.description,
+        isPublic: msg.isPublic,
+        hostOnlyControls: msg.hostOnlyControls,
+        initialTrack: msg.initialTrack,
+      });
+
+      if (client.roomCode && client.roomCode !== room.code) {
+        removeClientFromCurrentRoom(client);
+      }
+
+      client.user = { id: userId, name: userName, color: userColor };
+      client.roomCode = room.code;
+      room.sockets.add(client);
+      room.members.set(userId, {
+        id: userId,
+        name: userName,
+        color: userColor,
+        isHost: true,
+        joinedAt: now,
+      });
+
+      sendJson(ws, { type: 'room:state', room: toRoomState(room), serverNow: now });
+      broadcastRoomSummaries();
+      return;
+    }
+
     if (msg.type === 'room:join') {
-      const code = sanitizeRoomCode(msg.roomCode);
-      const room = rooms.get(code);
+      const room = findRoomByCode(msg.roomCode);
+      const code = room?.code || sanitizeRoomCode(msg.roomCode);
       if (!room) {
         sendJson(ws, { type: 'room:error', message: `Room "${code || msg.roomCode}" was not found.` });
         return;

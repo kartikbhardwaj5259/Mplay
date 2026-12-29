@@ -23,14 +23,14 @@ export function ProfileModal({ profile, onSave, onClose }: ProfileModalProps) {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+      className="animate-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="profile-modal-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-sm rounded-xl border border-line bg-panel p-6 shadow-2xl"
+        className="animate-popup-in w-full max-w-sm rounded-xl border border-line bg-panel p-6 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-5 flex items-center justify-between">

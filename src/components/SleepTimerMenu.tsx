@@ -92,7 +92,7 @@ export function SleepTimerMenu({
         <div
           role="menu"
           aria-label="Sleep timer options"
-          className="absolute right-0 bottom-full z-50 mb-3 w-48 overflow-hidden rounded-xl border border-line-strong bg-panel p-1.5 shadow-2xl"
+          className="animate-popup-in absolute right-0 bottom-full z-50 mb-3 w-48 overflow-hidden rounded-xl border border-line-strong bg-panel p-1.5 shadow-2xl"
         >
           <div className="flex items-center justify-between px-2.5 pt-1.5 pb-1">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-ink-subtle">

@@ -95,7 +95,7 @@ export function NowPlayingOptionsMenu({
         <div
           role="menu"
           aria-label="Playback and player customization options"
-          className="animate-menu-pop absolute right-0 bottom-full z-50 mb-3 max-h-[75dvh] w-[296px] overflow-y-auto rounded-2xl border border-line-strong bg-panel p-3.5 shadow-2xl"
+          className="animate-popup-in absolute right-0 bottom-full z-50 mb-3 max-h-[75dvh] w-[296px] overflow-y-auto rounded-2xl border border-line-strong bg-panel p-3.5 shadow-2xl"
         >
           {/* Auto-Queue & Smart Add */}
           {!inRoom && (

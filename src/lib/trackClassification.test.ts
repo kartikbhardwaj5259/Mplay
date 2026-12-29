@@ -110,3 +110,19 @@ test('classifyTopTracks groups by length and popularity tiers cleanly', () => {
     ]
   );
 });
+
+test('chunkTracksIntoColumns groups tracks into vertical stacks of 5', async () => {
+  const { chunkTracksIntoColumns } = await import('./trackClassification');
+  const twelve = Array.from({ length: 12 }, (_, idx) => makeTrack({ id: String(idx + 1) }));
+  const columns = chunkTracksIntoColumns(twelve, 5);
+  assert.equal(columns.length, 3);
+  assert.deepEqual(
+    columns.map((col) => col.map((t) => t.id)),
+    [
+      ['1', '2', '3', '4', '5'],
+      ['6', '7', '8', '9', '10'],
+      ['11', '12'],
+    ]
+  );
+  assert.deepEqual(chunkTracksIntoColumns([], 5), []);
+});

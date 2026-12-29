@@ -46,6 +46,7 @@ interface RoomStageProps {
   onDownload: (track: Track) => void;
   onShareTrack: (track: Track) => void;
   onSendReaction: (emoji: string) => void;
+  onCopyCode: () => void;
   onCopyInvite: () => void;
   onToggleHostOnly: () => void;
   onLeaveRoom: () => void;
@@ -71,10 +72,12 @@ export function RoomStage({
   onDownload,
   onShareTrack,
   onSendReaction,
+  onCopyCode,
   onCopyInvite,
   onToggleHostOnly,
   onLeaveRoom,
 }: RoomStageProps) {
+  const [copiedCode, setCopiedCode] = useState(false);
   const [copied, setCopied] = useState(false);
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<Track[]>([]);
@@ -121,6 +124,12 @@ export function RoomStage({
     };
   }, [query]);
 
+  const handleCopyCode = () => {
+    onCopyCode();
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 1800);
+  };
+
   const handleCopy = () => {
     onCopyInvite();
     setCopied(true);
@@ -128,7 +137,7 @@ export function RoomStage({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-4xl flex-col gap-7 px-4 py-7 sm:px-6 lg:px-8">
+    <div className="animate-view-in mx-auto flex w-full max-w-4xl flex-col gap-6 px-4 py-7 sm:px-6 lg:px-8">
       {/* Room Header */}
       <div className="flex flex-col gap-4 border-b border-line pb-5 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0">
@@ -142,7 +151,7 @@ export function RoomStage({
               {connectionState === 'connected' ? 'Live room' : 'Reconnecting'}
             </span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono-tabular text-ink">{room.code}</span>
+            <span className="font-mono-tabular font-bold text-ink">{room.code}</span>
             <span aria-hidden="true">·</span>
             <span className="inline-flex items-center gap-1">
               <Users size={12} />
@@ -176,11 +185,20 @@ export function RoomStage({
 
           <button
             type="button"
-            onClick={handleCopy}
-            className="flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-semibold text-white transition-colors hover:bg-accent-hover whitespace-nowrap shrink-0"
+            onClick={handleCopyCode}
+            className="flex h-9 items-center gap-1.5 rounded-lg bg-accent px-3.5 text-xs font-bold text-white transition-all hover:bg-accent-hover active:scale-[0.98] whitespace-nowrap shrink-0"
           >
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            <span>{copied ? 'Link Copied' : 'Invite Friends'}</span>
+            {copiedCode ? <Check size={14} /> : <Copy size={14} />}
+            <span>{copiedCode ? 'Code Copied' : `Code: ${room.code}`}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="flex h-9 items-center gap-1.5 rounded-lg border border-line bg-panel px-3 text-xs font-medium text-ink transition-colors hover:bg-surface whitespace-nowrap shrink-0"
+          >
+            {copied ? <Check size={13} /> : <Share2 size={13} />}
+            <span>{copied ? 'Link Copied' : 'Copy Link'}</span>
           </button>
 
           <button
@@ -192,6 +210,25 @@ export function RoomStage({
             <span>Leave</span>
           </button>
         </div>
+      </div>
+
+      {/* Shareable Room Code Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-panel px-4 py-3">
+        <div className="min-w-0">
+          <p className="text-xs font-bold text-ink">Share this room code with friends</p>
+          <p className="text-[11px] text-ink-muted">
+            Friends just open Room and type <span className="font-mono-tabular font-bold text-ink">{room.code}</span> (or{' '}
+            <span className="font-mono-tabular font-bold text-ink">{room.code.replace(/^SR-/, '')}</span>) to join.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleCopyCode}
+          className="font-mono-tabular flex items-center gap-2 rounded-lg border border-accent/35 bg-accent-soft px-3.5 py-1.5 text-sm font-bold tracking-wider text-accent transition-transform active:scale-95"
+        >
+          <span>{room.code}</span>
+          {copiedCode ? <Check size={14} /> : <Copy size={14} />}
+        </button>
       </div>
 
       {/* Now Playing Stage */}

@@ -1025,6 +1025,88 @@ input[type="range"].studio-slider::-moz-range-thumb {
   will-change: transform, opacity;
 }
 
+@keyframes popupIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.93);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 0) scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-popup-in {
+  animation: popupIn 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+:root[data-ui-motion="smooth"] .animate-popup-in {
+  animation-duration: 180ms;
+}
+
+@keyframes backdropFadeIn {
+  0% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+.animate-backdrop-in {
+  animation: backdropFadeIn 180ms ease-out both;
+}
+
+@keyframes songClickLaunch {
+  0% {
+    transform: scale(0.972);
+  }
+  45% {
+    transform: scale(1.014);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-song-launch {
+  animation: songClickLaunch 340ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+
+@keyframes songClickRing {
+  0% {
+    opacity: 0.85;
+    transform: scale(0.86);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.26);
+  }
+}
+
+.animate-song-ring {
+  animation: songClickRing 440ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes playerBarPop {
+  0% {
+    opacity: 0.65;
+    transform: translate3d(0, 6px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-song-enter {
+  animation: playerBarPop 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
 @keyframes toastIn {
   0% {
     opacity: 0;
@@ -1150,6 +1232,11 @@ input[type="range"].studio-slider::-moz-range-thumb {
   .animate-view-in,
   .animate-card-in,
   .animate-menu-pop,
+  .animate-popup-in,
+  .animate-backdrop-in,
+  .animate-song-launch,
+  .animate-song-ring,
+  .animate-song-enter,
   .animate-toast-in,
   .animate-heart-pop,
   .animate-art-reveal,
@@ -1164,7 +1251,8 @@ input[type="range"].studio-slider::-moz-range-thumb {
   .smooth-scroll-area {
     scroll-behavior: auto;
   }
-  .animate-float-reaction {
+  .animate-float-reaction,
+  .animate-song-ring {
     opacity: 0;
   }
 }

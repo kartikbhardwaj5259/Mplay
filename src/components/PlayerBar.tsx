@@ -324,11 +324,12 @@ export function PlayerBar({
                 )}
 
                 <button
+                  key={`art-${track.id}`}
                   type="button"
                   data-artwork-expand="true"
                   onClick={onOpenNowPlaying}
                   aria-label="Expand Now Playing view"
-                  className={`group relative z-10 overflow-hidden rounded-full border border-white/50 bg-surface shadow-md transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent ${
+                  className={`animate-song-enter group relative z-10 overflow-hidden rounded-full border border-white/50 bg-surface shadow-md transition-transform duration-200 hover:scale-[1.03] active:scale-[0.97] focus-visible:outline-2 focus-visible:outline-accent ${
                     miniPlayerCompact
                       ? 'h-[38px] w-[38px] sm:h-[42px] sm:w-[42px]'
                       : 'h-[44px] w-[44px] sm:h-[49px] sm:w-[49px]'
@@ -355,9 +356,10 @@ export function PlayerBar({
               </div>
 
               <button
+                key={`meta-${track.id}`}
                 type="button"
                 onClick={onOpenNowPlaying}
-                className="group min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-accent"
+                className="animate-song-enter group min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-accent"
               >
                 <p
                   className={`truncate text-[13px] font-bold leading-tight tracking-tight transition-colors sm:text-sm ${

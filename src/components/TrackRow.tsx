@@ -22,6 +22,9 @@ interface TrackRowProps {
   isPlaying: boolean;
   isLiked: boolean;
   inRoom?: boolean;
+  compactColumn?: boolean;
+  menuDirection?: 'down' | 'up';
+  isLaunching?: boolean;
   onPlay: (track: Track) => void;
   onToggleLike: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
@@ -35,6 +38,9 @@ export const TrackRow = memo(function TrackRow({
   isPlaying,
   isLiked,
   inRoom = false,
+  compactColumn = false,
+  menuDirection = 'down',
+  isLaunching = false,
   onPlay,
   onToggleLike,
   onAddToQueue,
@@ -69,22 +75,34 @@ export const TrackRow = memo(function TrackRow({
 
   return (
     <div
-      className={`track-row-virtual group relative grid grid-cols-[56px_minmax(0,1fr)_auto] items-center gap-3.5 px-3 py-2.5 transition-[background-color,transform] duration-150 sm:grid-cols-[60px_minmax(0,1.5fr)_minmax(0,0.8fr)_56px_auto] ${
-        menuOpen ? 'z-30' : 'z-0'
-      } ${isCurrent ? 'bg-accent-soft' : 'hover:bg-surface/70'}`}
+      className={`track-row-virtual group relative grid items-center transition-[background-color,transform] duration-150 active:scale-[0.985] ${
+        compactColumn
+          ? 'grid-cols-[50px_minmax(0,1fr)_auto] gap-3 px-3 py-2'
+          : 'grid-cols-[56px_minmax(0,1fr)_auto] gap-3.5 px-3 py-2.5 sm:grid-cols-[60px_minmax(0,1.5fr)_minmax(0,0.8fr)_56px_auto]'
+      } ${menuOpen ? 'z-30' : 'z-0'} ${isLaunching ? 'animate-song-launch' : ''} ${
+        isCurrent ? 'bg-accent-soft' : 'hover:bg-surface/70'
+      }`}
     >
       <button
         type="button"
         onClick={() => onPlay(track)}
         aria-label={activePlaying ? `Pause ${track.title}` : `Play ${track.title}`}
-        className="ui-thumb-radius relative h-14 w-14 shrink-0 overflow-hidden border border-line bg-surface shadow-xs focus-visible:outline-2 focus-visible:outline-accent sm:h-[60px] sm:w-[60px]"
+        className={`ui-thumb-radius relative shrink-0 overflow-hidden border border-line bg-surface shadow-xs transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+          compactColumn ? 'h-[50px] w-[50px]' : 'h-14 w-14 sm:h-[60px] sm:w-[60px]'
+        }`}
       >
         <CoverArt
           src={hdArtwork}
           alt={track.title}
-          className="h-full w-full"
-          iconSize={20}
+          className="h-full w-full transition-transform duration-200 group-hover:scale-105"
+          iconSize={compactColumn ? 18 : 20}
         />
+        {isLaunching && (
+          <span
+            aria-hidden="true"
+            className="animate-song-ring pointer-events-none absolute inset-0 rounded-[inherit] ring-2 ring-accent"
+          />
+        )}
         <span
           className={`absolute inset-0 flex items-center justify-center bg-black/48 text-white transition-opacity duration-150 ${
             isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
@@ -106,9 +124,9 @@ export const TrackRow = memo(function TrackRow({
         className="flex min-w-0 flex-col items-start text-left focus-visible:outline-2 focus-visible:outline-accent"
       >
         <span
-          className={`w-full truncate text-[14.5px] font-bold tracking-tight ${
-            isCurrent ? 'text-accent' : 'text-ink'
-          }`}
+          className={`w-full truncate font-bold tracking-tight transition-colors ${
+            compactColumn ? 'text-[13.5px] leading-snug' : 'text-[14.5px]'
+          } ${isCurrent ? 'text-accent' : 'text-ink'}`}
         >
           {track.title}
         </span>
@@ -117,17 +135,22 @@ export const TrackRow = memo(function TrackRow({
           {track.source === 'jiosaavn' || track.source === 'youtube'
             ? ` · ${formatTrackQualityLabel(track)}`
             : ''}
+          {compactColumn && track.duration > 0 ? ` · ${formatDuration(track.duration)}` : ''}
           {track.isPreview ? ' · 30s preview' : ''}
         </span>
       </button>
 
-      <span className="hidden truncate text-xs font-medium text-ink-muted sm:block">
-        {track.genre}
-      </span>
+      {!compactColumn && (
+        <>
+          <span className="hidden truncate text-xs font-medium text-ink-muted sm:block">
+            {track.genre}
+          </span>
 
-      <span className="font-mono-tabular hidden text-right text-xs font-semibold text-ink-muted sm:block">
-        {formatDuration(track.duration)}
-      </span>
+          <span className="font-mono-tabular hidden text-right text-xs font-semibold text-ink-muted sm:block">
+            {formatDuration(track.duration)}
+          </span>
+        </>
+      )}
 
       <div ref={menuRef} className="relative flex items-center justify-end">
         <button
@@ -153,7 +176,9 @@ export const TrackRow = memo(function TrackRow({
           <div
             role="menu"
             aria-label={`Actions for ${track.title}`}
-            className="animate-menu-pop absolute right-0 top-full z-50 mt-1.5 w-48 overflow-hidden rounded-xl border border-line-strong bg-panel p-1.5 shadow-2xl"
+            className={`animate-popup-in absolute right-0 z-50 w-48 overflow-hidden rounded-xl border border-line-strong bg-panel p-1.5 shadow-2xl ${
+              menuDirection === 'up' ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+            }`}
           >
             <button
               type="button"

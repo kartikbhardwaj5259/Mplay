@@ -16,6 +16,7 @@ interface TrackCardProps {
   size?: 'md' | 'lg';
   hideMeta?: boolean;
   staggerIndex?: number;
+  isLaunching?: boolean;
   onPlay: (track: Track) => void;
   onToggleLike: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
@@ -31,6 +32,7 @@ export const TrackCard = memo(function TrackCard({
   size = 'lg',
   hideMeta = false,
   staggerIndex,
+  isLaunching = false,
   onPlay,
   onToggleLike,
   onAddToQueue,
@@ -45,7 +47,9 @@ export const TrackCard = memo(function TrackCard({
   if (compact) {
     return (
       <article
-        className={`group flex h-[72px] items-center gap-3 rounded-xl border p-2 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-sm ${
+        className={`group flex h-[72px] items-center gap-3 rounded-xl border p-2 transition-all duration-150 hover:-translate-y-0.5 hover:shadow-sm active:scale-[0.985] ${
+          isLaunching ? 'animate-song-launch' : ''
+        } ${
           isCurrent
             ? 'border-accent/50 bg-accent-soft/70'
             : 'border-line bg-panel/75 hover:border-line-strong hover:bg-panel'
@@ -145,9 +149,9 @@ export const TrackCard = memo(function TrackCard({
           ? ({ '--stagger-index': staggerIndex } as CSSProperties)
           : undefined
       }
-      className={`group flex flex-col transition-transform duration-200 will-change-transform hover:-translate-y-0.5 active:scale-[0.985] ${
+      className={`group flex flex-col transition-transform duration-200 will-change-transform hover:-translate-y-0.5 active:scale-[0.97] ${
         typeof staggerIndex === 'number' ? 'animate-card-in' : ''
-      } ${isMid ? 'gap-1.5 sm:gap-2' : 'gap-2 sm:gap-3'}`}
+      } ${isLaunching ? 'animate-song-launch' : ''} ${isMid ? 'gap-1.5 sm:gap-2' : 'gap-2 sm:gap-3'}`}
     >
       <div
         onClick={() => onPlay(track)}
@@ -164,6 +168,13 @@ export const TrackCard = memo(function TrackCard({
           className="h-full w-full transition-transform duration-300 group-hover:scale-[1.04]"
           iconSize={isMid ? 26 : 32}
         />
+
+        {isLaunching && (
+          <div
+            aria-hidden="true"
+            className="animate-song-ring pointer-events-none absolute inset-0 z-20 rounded-[inherit] ring-4 ring-accent/85"
+          />
+        )}
 
         {activePlaying && (
           <div

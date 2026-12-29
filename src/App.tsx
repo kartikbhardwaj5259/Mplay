@@ -103,6 +103,7 @@ import { CoverArt } from './components/CoverArt';
 import { GenreShelf } from './components/GenreShelf';
 import { TrackCard } from './components/TrackCard';
 import { TrackRow } from './components/TrackRow';
+import { TopTracksShelf } from './components/TopTracksShelf';
 import { PlayerBar } from './components/PlayerBar';
 import { RightPanel } from './components/RightPanel';
 import { RoomStage } from './components/RoomStage';
@@ -115,9 +116,27 @@ import { ProfileModal } from './components/ProfileModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
 import { YouTubePlayer } from './components/YouTubePlayer';
 import {
+  filterSearchHistory,
+  loadSearchHistory,
+  recordSearchHistory,
+  removeSearchHistoryEntry,
+  saveSearchHistory,
+  type SearchHistoryEntry,
+} from './lib/searchHistory';
+import type { SettingsDeckId } from './lib/settingsDecks';
+import {
+  applyLocalRoomEvent,
+  createLocalRoomRecord,
+  findLocalRoomByCode,
+  loadLocalRooms,
+  saveLocalRooms,
+  toLocalRoomSummary,
+} from './lib/localRooms';
+import {
   fetchGenreThumbnailsSmart,
   fetchTrendingTracksSmart,
   getCachedPlayableAudioUrl,
+  isBackendCatalogFallbackActive,
   isNativeCapacitorApp,
   resolveDownloadAudioUrl,
   resolvePlayableAudioUrl,
@@ -215,6 +234,10 @@ export default function App() {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
+  const [requestedSettingsDeck, setRequestedSettingsDeck] = useState<{
+    deck: SettingsDeckId;
+    nonce: number;
+  } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [unreadChat, setUnreadChat] = useState(0);
 
@@ -282,15 +305,18 @@ export default function App() {
   const trendingTracksCountRef = useRef(0);
   trendingTracksCountRef.current = trendingTracks.length;
 
-  // Search state (native APK defaults to HD 320kbps audio for uninterrupted background playback)
+  // Search state (YT Music is the default search source across web & app)
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchSource, setSearchSource] = useState<SearchSource>(() =>
-    isNativeCapacitorApp() ? 'jiosaavn' : 'youtube'
-  );
+  const [searchSource, setSearchSource] = useState<SearchSource>('youtube');
+  const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>(() => loadSearchHistory());
+  const [searchInputFocused, setSearchInputFocused] = useState(false);
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [likedFilter, setLikedFilter] = useState('');
+  const [launchingTrackId, setLaunchingTrackId] = useState<string | null>(null);
+  const searchContainerRef = useRef<HTMLDivElement | null>(null);
+  const launchTimerRef = useRef<number | null>(null);
 
   // Solo player state (used when not inside a room)
   const [soloTrack, setSoloTrack] = useState<Track | null>(null);
@@ -361,7 +387,53 @@ export default function App() {
   const soloPlayingRef = useRef(soloPlaying);
   soloPlayingRef.current = soloPlaying;
 
+  const activeRoomRef = useRef<RoomState | null>(null);
+  activeRoomRef.current = activeRoom;
+  const localRoomCodesRef = useRef<Set<string>>(
+    new Set(loadLocalRooms().map((r) => r.code.toUpperCase()))
+  );
+  const syncAudioToRoomRef = useRef<
+    ((playback: RoomState['playback'], serverNow?: number, forceSeek?: boolean) => void) | null
+  >(null);
+
   const sendWs = useCallback((event: ClientToServerEvent) => {
+    const curRoom = activeRoomRef.current;
+    if (curRoom && localRoomCodesRef.current.has(curRoom.code.toUpperCase())) {
+      if (event.type === 'reaction:send') {
+        const reaction: RoomReaction = {
+          id: `rx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          emoji: event.emoji,
+          senderName: profileRef.current.name,
+          timestamp: Date.now(),
+        };
+        setReactions((prev) => [...prev.slice(-10), reaction]);
+        window.setTimeout(() => {
+          setReactions((prev) => prev.filter((r) => r.id !== reaction.id));
+        }, 1700);
+        return true;
+      }
+      if (event.type === 'room:leave') {
+        return true;
+      }
+      const nextRoom = applyLocalRoomEvent(curRoom, event, profileRef.current);
+      if (nextRoom !== curRoom) {
+        setActiveRoom(nextRoom);
+        const existing = loadLocalRooms().filter((r) => r.code !== nextRoom.code);
+        saveLocalRooms([nextRoom, ...existing]);
+        if (
+          event.type === 'playback:load' ||
+          event.type === 'playback:play' ||
+          event.type === 'playback:pause' ||
+          event.type === 'playback:seek' ||
+          event.type === 'playback:next' ||
+          event.type === 'playback:prev'
+        ) {
+          syncAudioToRoomRef.current?.(nextRoom.playback, Date.now(), true);
+        }
+      }
+      return true;
+    }
+
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify(event));
@@ -793,8 +865,6 @@ export default function App() {
     [handlePlaybackEnded, showToast]
   );
 
-  const activeRoomRef = useRef<RoomState | null>(null);
-  activeRoomRef.current = activeRoom;
   const canControlRef = useRef(canControl);
   canControlRef.current = canControl;
   const soloTrackRef = useRef<Track | null>(soloTrack);
@@ -1107,7 +1177,7 @@ export default function App() {
     try {
       const nextTracks = await fetchTrendingTracksSmart({
         genre,
-        limit: 36,
+        limit: 55,
         seed: seedValue,
         excludeIds: seenSuggestionsRef.current.slice(0, 48),
         signal: controller.signal,
@@ -1120,7 +1190,7 @@ export default function App() {
         history: historyRef.current,
         seenIds: new Set(seenSuggestionsRef.current),
         seed: seedValue,
-        limit: 24,
+        limit: 55,
         currentTrack: currentTrackRef.current,
       });
 
@@ -1196,6 +1266,64 @@ export default function App() {
     };
   }, [searchQuery, searchSource, view]);
 
+  // Close search history popup when clicking outside search bar container
+  useEffect(() => {
+    if (view !== 'search' || !searchInputFocused) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
+        setSearchInputFocused(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [searchInputFocused, view]);
+
+  useEffect(() => {
+    return () => {
+      if (launchTimerRef.current) window.clearTimeout(launchTimerRef.current);
+    };
+  }, []);
+
+  const commitSearchHistory = useCallback(
+    (rawQuery: string, source: SearchSource = searchSource) => {
+      setSearchHistory((prev) => {
+        const next = recordSearchHistory(prev, rawQuery, source);
+        if (next !== prev) saveSearchHistory(next);
+        return next;
+      });
+    },
+    [searchSource]
+  );
+
+  const filteredSearchHistory = useMemo(
+    () => filterSearchHistory(searchHistory, searchQuery, 7),
+    [searchHistory, searchQuery]
+  );
+
+  const handleSelectSearchHistory = useCallback(
+    (entry: SearchHistoryEntry) => {
+      setSearchQuery(entry.query);
+      setSearchSource(entry.source);
+      setSearchInputFocused(false);
+      commitSearchHistory(entry.query, entry.source);
+    },
+    [commitSearchHistory]
+  );
+
+  const handleRemoveSearchHistory = useCallback((queryToRemove: string) => {
+    setSearchHistory((prev) => {
+      const next = removeSearchHistoryEntry(prev, queryToRemove);
+      saveSearchHistory(next);
+      return next;
+    });
+  }, []);
+
+  const handleClearSearchHistory = useCallback(() => {
+    setSearchHistory([]);
+    saveSearchHistory([]);
+    setSearchInputFocused(false);
+  }, []);
+
   // Record played track into listening history whenever current track changes
   const recordTrackPlayed = useCallback((track: Track) => {
     setHistory((prev) => {
@@ -1259,9 +1387,18 @@ export default function App() {
     };
   }, [activeRoom, autoplay, soloTrack, fetchRelatedTracks]);
 
+  const triggerSongLaunch = useCallback((trackId: string) => {
+    setLaunchingTrackId(trackId);
+    if (launchTimerRef.current) window.clearTimeout(launchTimerRef.current);
+    launchTimerRef.current = window.setTimeout(() => {
+      setLaunchingTrackId((cur) => (cur === trackId ? null : cur));
+    }, 460);
+  }, []);
+
   // Playback handlers
   const handlePlayTrack = useCallback(
     (track: Track) => {
+      triggerSongLaunch(track.id);
       recordTrackPlayed(track);
       if (activeRoom) {
         if (!canControl) {
@@ -1290,7 +1427,7 @@ export default function App() {
         setSoloPlaying(true);
       }
     },
-    [activeRoom, canControl, recordTrackPlayed, sendWs, showToast, soloTrack]
+    [activeRoom, canControl, recordTrackPlayed, sendWs, showToast, soloTrack, triggerSongLaunch]
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -1986,20 +2123,82 @@ export default function App() {
     [audioQuality, showToast]
   );
 
+  // Keep syncAudioToRoomRef fresh for local standalone rooms
+  syncAudioToRoomRef.current = syncAudioToRoom;
+
   // Room management
   const handleJoinRoom = useCallback(
     (code: string) => {
       const clean = code.toUpperCase().trim();
       if (!clean) return;
-      const sent = sendWs({ type: 'room:join', roomCode: clean, user: profile });
-      if (!sent) {
-        pendingRoomJoinRef.current = clean;
+
+      const wsOpen = wsRef.current?.readyState === WebSocket.OPEN;
+      if (wsOpen) {
+        wsRef.current!.send(
+          JSON.stringify({ type: 'room:join', roomCode: clean, user: profile } satisfies ClientToServerEvent)
+        );
+        setView('room');
+        setRightTab('chat');
+        setRightPanelOpen(true);
+        return;
       }
+
+      const localMatch = findLocalRoomByCode(loadLocalRooms(), clean);
+      if (localMatch) {
+        localRoomCodesRef.current.add(localMatch.code.toUpperCase());
+        setActiveRoom(localMatch);
+        syncAudioToRoom(localMatch.playback, Date.now(), true);
+        setView('room');
+        setRightTab('chat');
+        setRightPanelOpen(true);
+        return;
+      }
+
+      pendingRoomJoinRef.current = clean;
       setView('room');
       setRightTab('chat');
       setRightPanelOpen(true);
     },
-    [profile, sendWs]
+    [profile, syncAudioToRoom]
+  );
+
+  const postRoomRequest = useCallback(
+    async (
+      endpoint: string,
+      payload: {
+        name: string;
+        description: string;
+        isPublic: boolean;
+        hostOnlyControls: boolean;
+        initialTrack?: Track | null;
+      }
+    ): Promise<RoomState | null> => {
+      const controller = new AbortController();
+      const timeoutId = window.setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...payload,
+            hostName: profile.name,
+          }),
+          signal: controller.signal,
+        });
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.toLowerCase().includes('application/json')) {
+          return null;
+        }
+        const data = (await res.json()) as { room?: RoomState; error?: string };
+        if (!res.ok) {
+          throw new Error(data?.error || 'Could not create room');
+        }
+        return data?.room?.code ? data.room : null;
+      } finally {
+        window.clearTimeout(timeoutId);
+      }
+    },
+    [profile.name]
   );
 
   const handleCreateRoom = useCallback(
@@ -2010,20 +2209,95 @@ export default function App() {
       hostOnlyControls: boolean;
       initialTrack?: Track | null;
     }) => {
-      const res = await fetch(apiUrl('/api/rooms'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-      const data = await res.json();
-      if (!res.ok || !data?.room?.code) {
-        throw new Error(data?.error || 'Could not create room');
+      // 1. Try real backend HTTP when available
+      if (!isBackendCatalogFallbackActive()) {
+        const primaryUrl = apiUrl('/api/rooms');
+        const endpoints =
+          !isNativeCapacitorApp() && primaryUrl !== '/api/rooms'
+            ? [primaryUrl, '/api/rooms']
+            : [primaryUrl];
+
+        for (const endpoint of endpoints) {
+          try {
+            const created = await postRoomRequest(endpoint, payload);
+            if (created?.code) {
+              localRoomCodesRef.current.delete(created.code.toUpperCase());
+              handleJoinRoom(created.code);
+              showToast(`Room ready · Code ${created.code}`);
+              return;
+            }
+          } catch (err) {
+            // Re-throw explicit 4xx validation errors, otherwise try next transport
+            if (
+              err instanceof Error &&
+              err.message !== 'Failed to fetch' &&
+              err.name !== 'AbortError' &&
+              !err.message.toLowerCase().includes('network')
+            ) {
+              throw err;
+            }
+          }
+        }
       }
-      handleJoinRoom(data.room.code);
-      showToast(`Created room "${payload.name}"`);
+
+      // 2. Try creating room directly over active WebSocket
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'room:create',
+            name: payload.name,
+            description: payload.description,
+            isPublic: payload.isPublic,
+            hostOnlyControls: payload.hostOnlyControls,
+            initialTrack: payload.initialTrack,
+            user: profile,
+          } satisfies ClientToServerEvent)
+        );
+        setView('room');
+        setRightTab('chat');
+        setRightPanelOpen(true);
+        showToast('Room created');
+        return;
+      }
+
+      // 3. Standalone/offline local room fallback (prevents "Failed to fetch" in standalone APK or offline mode)
+      const existing = loadLocalRooms();
+      const localRoom = createLocalRoomRecord({
+        ...payload,
+        host: profile,
+        existingRooms: existing,
+      });
+      localRoomCodesRef.current.add(localRoom.code.toUpperCase());
+      saveLocalRooms([localRoom, ...existing]);
+      if (localRoom.isPublic) {
+        setRooms((prev) => [
+          toLocalRoomSummary(localRoom),
+          ...prev.filter((r) => r.code !== localRoom.code),
+        ]);
+      }
+      setActiveRoom(localRoom);
+      syncAudioToRoom(localRoom.playback, Date.now(), true);
+      setView('room');
+      setRightTab('chat');
+      setRightPanelOpen(true);
+      showToast(`Room ready · Code ${localRoom.code}`);
     },
-    [handleJoinRoom, showToast]
+    [handleJoinRoom, postRoomRequest, profile, showToast, syncAudioToRoom]
   );
+
+  const handleQuickCreateRoom = useCallback(async () => {
+    try {
+      await handleCreateRoom({
+        name: `${profile.name}'s Room`,
+        description: '',
+        isPublic: false,
+        hostOnlyControls: false,
+        initialTrack: currentTrack,
+      });
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to create room.');
+    }
+  }, [currentTrack, handleCreateRoom, profile.name, showToast]);
 
   const handleLeaveRoom = useCallback(() => {
     sendWs({ type: 'room:leave' });
@@ -2034,6 +2308,12 @@ export default function App() {
     window.history.replaceState({}, '', url.toString());
     showToast('Left listening room');
   }, [sendWs, showToast]);
+
+  const handleCopyRoomCode = useCallback(() => {
+    if (!activeRoom) return;
+    navigator.clipboard?.writeText(activeRoom.code).catch(() => {});
+    showToast(`Copied room code ${activeRoom.code}`);
+  }, [activeRoom, showToast]);
 
   const handleCopyInvite = useCallback(() => {
     if (!activeRoom) return;
@@ -2417,6 +2697,7 @@ export default function App() {
                             isCurrent={currentTrack?.id === track.id}
                             isPlaying={isPlaying}
                             isLiked={likedIds.has(track.id)}
+                            isLaunching={launchingTrackId === track.id}
                             onPlay={handlePlayTrack}
                             onToggleLike={handleToggleLike}
                             onAddToQueue={handleAddToQueue}
@@ -2473,37 +2754,19 @@ export default function App() {
                       </div>
                     </div>
 
-                    <div className="flex flex-col gap-5">
-                      {classifiedTopTracks.map((group) => (
-                        <div key={group.id} className="flex flex-col gap-1.5">
-                          <div className="flex items-baseline justify-between px-1">
-                            <h3 className="font-display text-sm font-bold tracking-tight text-ink">
-                              {group.label}
-                            </h3>
-                            <span className="font-mono-tabular text-[11px] font-bold text-ink-subtle">
-                              {group.tracks.length} {group.tracks.length === 1 ? 'song' : 'songs'}
-                            </span>
-                          </div>
-                          <div className="divide-y divide-line overflow-visible rounded-2xl border border-line bg-panel/72 shadow-[0_12px_30px_-14px_rgba(15,23,42,0.14)] ring-1 ring-white/50 dark:bg-panel/65 dark:ring-white/6 dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)]">
-                            {group.tracks.map((track) => (
-                              <TrackRow
-                                key={track.id}
-                                track={track}
-                                isCurrent={currentTrack?.id === track.id}
-                                isPlaying={isPlaying}
-                                isLiked={likedIds.has(track.id)}
-                                inRoom={Boolean(activeRoom)}
-                                onPlay={handlePlayTrack}
-                                onToggleLike={handleToggleLike}
-                                onAddToQueue={handleAddToQueue}
-                                onDownload={handleDownload}
-                                onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
+                    <TopTracksShelf
+                      groups={classifiedTopTracks}
+                      currentTrackId={currentTrack?.id}
+                      isPlaying={isPlaying}
+                      likedIds={likedIds}
+                      inRoom={Boolean(activeRoom)}
+                      launchingTrackId={launchingTrackId}
+                      onPlay={handlePlayTrack}
+                      onToggleLike={handleToggleLike}
+                      onAddToQueue={handleAddToQueue}
+                      onDownload={handleDownload}
+                      onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
+                    />
                   </div>
                 </section>
               )}
@@ -2560,61 +2823,190 @@ export default function App() {
                   </div>
                 </div>
 
-                {/* Prominent inline search input */}
-                <div className="relative max-w-2xl">
-                  <Search
-                    size={18}
-                    className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-ink-subtle"
-                  />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search Bollywood, Punjabi, Tamil, artists, or songs…"
-                    aria-label="Search music"
-                    autoFocus
-                    className="h-12 w-full rounded-xl border border-line bg-panel pr-10 pl-11 text-sm text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Clear search"
-                      className="absolute top-1/2 right-3 -translate-y-1/2 rounded-md p-1 text-ink-subtle hover:bg-surface hover:text-ink"
+                {/* Prominent inline search input with Search History popup */}
+                <div ref={searchContainerRef} className="relative max-w-2xl">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!searchQuery.trim()) return;
+                      commitSearchHistory(searchQuery, searchSource);
+                      setSearchInputFocused(false);
+                    }}
+                    className="relative flex items-center"
+                  >
+                    <Search
+                      size={18}
+                      className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-ink-subtle"
+                    />
+                    <input
+                      type="text"
+                      value={searchQuery}
+                      onFocus={() => setSearchInputFocused(true)}
+                      onChange={(e) => {
+                        setSearchQuery(e.target.value);
+                        setSearchInputFocused(true);
+                      }}
+                      placeholder="Search YouTube Music, Bollywood, Punjabi, or any song…"
+                      aria-label="Search music"
+                      autoFocus
+                      className="h-12 w-full rounded-xl border border-line bg-panel pr-24 pl-11 text-sm text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
+                    />
+                    <div className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1">
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery('');
+                            setSearchInputFocused(true);
+                          }}
+                          aria-label="Clear search"
+                          className="rounded-md p-1.5 text-ink-subtle hover:bg-surface hover:text-ink"
+                        >
+                          <X size={15} />
+                        </button>
+                      )}
+                      <button
+                        type="submit"
+                        disabled={!searchQuery.trim()}
+                        className="rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-white transition-all hover:bg-accent-hover active:scale-95 disabled:opacity-40"
+                      >
+                        Search
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Animated Search History Popup */}
+                  {searchInputFocused && filteredSearchHistory.length > 0 && (
+                    <div
+                      role="region"
+                      aria-label="Search history suggestions"
+                      className="animate-popup-in absolute right-0 left-0 top-[calc(100%+8px)] z-30 overflow-hidden rounded-2xl border border-line bg-panel/96 shadow-2xl backdrop-blur-xl"
                     >
-                      <X size={15} />
-                    </button>
+                      <div className="flex items-center justify-between border-b border-line px-3.5 py-2">
+                        <span className="text-[11px] font-bold text-ink-muted">Recent searches</span>
+                        <button
+                          type="button"
+                          onClick={handleClearSearchHistory}
+                          className="text-[11px] font-bold text-accent hover:underline"
+                        >
+                          Clear all
+                        </button>
+                      </div>
+                      <ul className="divide-y divide-line/60">
+                        {filteredSearchHistory.map((entry) => {
+                          const sourceLabel =
+                            entry.source === 'youtube'
+                              ? 'YT Music'
+                              : entry.source === 'jiosaavn'
+                                ? 'HD 320kbps'
+                                : entry.source === 'audius'
+                                  ? 'Audius'
+                                  : entry.source === 'itunes'
+                                    ? 'Previews'
+                                    : 'All';
+                          return (
+                            <li key={entry.query} className="flex items-center gap-1 pr-2 hover:bg-surface/65">
+                              <button
+                                type="button"
+                                onClick={() => handleSelectSearchHistory(entry)}
+                                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2.5 text-left"
+                              >
+                                <Clock size={14} className="shrink-0 text-ink-subtle" />
+                                <span className="truncate text-xs font-semibold text-ink">{entry.query}</span>
+                                <span className="ml-auto shrink-0 text-[11px] text-ink-subtle">{sourceLabel}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSearchHistory(entry.query)}
+                                aria-label={`Remove ${entry.query} from search history`}
+                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-subtle hover:bg-surface hover:text-ink"
+                              >
+                                <X size={13} />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
                   )}
                 </div>
               </div>
 
               {!searchQuery.trim() ? (
-                <div className="space-y-4">
-                  <p className="text-xs font-medium text-ink-muted">Trending Indian artists & moods</p>
-                  <div className="flex flex-wrap gap-2">
-                    {[
-                      'Arijit Singh',
-                      'Punjabi Hits',
-                      'Diljit Dosanjh',
-                      'Hindi Lo-Fi',
-                      'A.R. Rahman',
-                      'Desi Hip Hop',
-                      '90s Bollywood',
-                      'Tamil Hits',
-                      'Telugu Hits',
-                      'Sufi Nights',
-                    ].map(
-                      (term) => (
+                <div className="space-y-6">
+                  {searchHistory.length > 0 && (
+                    <div className="space-y-2.5">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold text-ink-muted">Recent searches</p>
                         <button
-                          key={term}
                           type="button"
-                          onClick={() => setSearchQuery(term)}
-                          className="rounded-lg border border-line bg-panel px-4 py-2 text-xs font-medium text-ink transition-colors hover:border-accent hover:text-accent"
+                          onClick={handleClearSearchHistory}
+                          className="text-xs font-bold text-accent hover:underline"
                         >
-                          {term}
+                          Clear all
                         </button>
-                      )
-                    )}
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {searchHistory.map((entry) => (
+                          <div
+                            key={entry.query}
+                            className="inline-flex items-center overflow-hidden rounded-lg border border-line bg-panel text-xs font-medium text-ink transition-colors hover:border-accent/60"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => handleSelectSearchHistory(entry)}
+                              className="flex items-center gap-1.5 px-3 py-1.5 hover:text-accent"
+                            >
+                              <Clock size={12} className="text-ink-subtle" />
+                              <span>{entry.query}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveSearchHistory(entry.query)}
+                              aria-label={`Remove ${entry.query}`}
+                              className="border-l border-line px-2 py-1.5 text-ink-subtle hover:bg-surface hover:text-ink"
+                            >
+                              <X size={12} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-3">
+                    <p className="text-xs font-medium text-ink-muted">Trending Indian artists & moods</p>
+                    <div className="flex flex-wrap gap-2">
+                      {[
+                        'Arijit Singh',
+                        'Internet Hits',
+                        'Viral Reels 2026',
+                        'Punjabi Hits',
+                        'Diljit Dosanjh',
+                        'Hindi Lo-Fi',
+                        'A.R. Rahman',
+                        'Desi Hip Hop',
+                        '90s Bollywood',
+                        'Tamil Hits',
+                        'Telugu Hits',
+                        'Sufi Nights',
+                      ].map(
+                        (term) => (
+                          <button
+                            key={term}
+                            type="button"
+                            onClick={() => {
+                              setSearchQuery(term);
+                              commitSearchHistory(term, searchSource);
+                              setSearchInputFocused(false);
+                            }}
+                            className="rounded-lg border border-line bg-panel px-4 py-2 text-xs font-medium text-ink transition-colors hover:border-accent hover:text-accent"
+                          >
+                            {term}
+                          </button>
+                        )
+                      )}
+                    </div>
                   </div>
                 </div>
               ) : loadingSearch ? (
@@ -2644,7 +3036,11 @@ export default function App() {
                       isPlaying={isPlaying}
                       isLiked={likedIds.has(track.id)}
                       inRoom={Boolean(activeRoom)}
-                      onPlay={handlePlayTrack}
+                      isLaunching={launchingTrackId === track.id}
+                      onPlay={(selectedTrack) => {
+                        commitSearchHistory(searchQuery, searchSource);
+                        handlePlayTrack(selectedTrack);
+                      }}
                       onToggleLike={handleToggleLike}
                       onAddToQueue={handleAddToQueue}
                       onDownload={handleDownload}
@@ -2662,6 +3058,7 @@ export default function App() {
               rooms={rooms}
               activeRoomCode={activeRoom?.code ?? null}
               onJoinRoom={handleJoinRoom}
+              onQuickCreateRoom={handleQuickCreateRoom}
               onOpenCreateRoom={() => setShowCreateRoomModal(true)}
             />
           )}
@@ -2688,6 +3085,7 @@ export default function App() {
               onDownload={handleDownload}
               onShareTrack={handleShareTrackToChat}
               onSendReaction={handleSendReaction}
+              onCopyCode={handleCopyRoomCode}
               onCopyInvite={handleCopyInvite}
               onToggleHostOnly={() =>
                 sendWs({
@@ -2825,6 +3223,7 @@ export default function App() {
                           isPlaying={isPlaying}
                           isLiked={true}
                           inRoom={Boolean(activeRoom)}
+                          isLaunching={launchingTrackId === track.id}
                           onPlay={handlePlayTrack}
                           onToggleLike={handleToggleLike}
                           onAddToQueue={handleAddToQueue}
@@ -2951,6 +3350,7 @@ export default function App() {
                 saveDownloads([]);
                 showToast('Cleared download history');
               }}
+              requestedDeck={requestedSettingsDeck}
             />
           )}
           </main>
@@ -3123,6 +3523,7 @@ export default function App() {
           onChangeAppearance={handleChangeAppearance}
           onOpenEqualizerSettings={() => {
             setNowPlayingOpen(false);
+            setRequestedSettingsDeck({ deck: 'equalizer', nonce: Date.now() });
             setView('settings');
             window.setTimeout(() => {
               document.getElementById('settings-equalizer')?.scrollIntoView({
@@ -3160,6 +3561,7 @@ export default function App() {
       {showCreateRoomModal && (
         <CreateRoomModal
           initialTrack={currentTrack}
+          defaultHostName={profile.name}
           onCreate={handleCreateRoom}
           onClose={() => setShowCreateRoomModal(false)}
         />

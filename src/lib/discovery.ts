@@ -12,7 +12,8 @@ export type GenreIconKey =
   | 'disc'
   | 'feather'
   | 'sun'
-  | 'zap';
+  | 'zap'
+  | 'globe';
 
 export interface GenreSectionItem {
   id: string;
@@ -36,6 +37,13 @@ export const GENRE_SECTIONS: GenreSectionItem[] = [
     subtitle: 'Urban bhangra & beats',
     icon: 'flame',
     gradient: 'from-amber-500/90 via-orange-500/80 to-red-500/85',
+  },
+  {
+    id: 'Internet Hits',
+    label: 'Internet Hits',
+    subtitle: 'Viral reels & trending songs',
+    icon: 'globe',
+    gradient: 'from-fuchsia-600/90 via-rose-500/80 to-orange-500/85',
   },
   {
     id: 'Hindi Pop',
@@ -106,6 +114,27 @@ export const GENRE_SECTIONS: GenreSectionItem[] = [
     subtitle: 'Club remixes & bass',
     icon: 'zap',
     gradient: 'from-cyan-500/85 via-blue-600/80 to-indigo-700/85',
+  },
+  {
+    id: 'Global Pop',
+    label: 'Global Pop',
+    subtitle: 'Worldwide chartbusters',
+    icon: 'sparkles',
+    gradient: 'from-sky-500/85 via-blue-600/80 to-violet-600/85',
+  },
+  {
+    id: 'Indie Acoustic',
+    label: 'Indie Acoustic',
+    subtitle: 'Unplugged & warm vocals',
+    icon: 'feather',
+    gradient: 'from-emerald-600/85 via-green-600/80 to-teal-700/85',
+  },
+  {
+    id: 'Party Remixes',
+    label: 'Party Remixes',
+    subtitle: 'DJ mashups & floor fillers',
+    icon: 'flame',
+    gradient: 'from-red-600/85 via-rose-600/80 to-amber-500/85',
   },
 ];
 

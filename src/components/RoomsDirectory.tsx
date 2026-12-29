@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowRight, Plus, Users } from 'lucide-react';
+import { ArrowRight, KeyRound, Plus, SlidersHorizontal, Users } from 'lucide-react';
 import type { RoomSummary } from '../types/music';
 import { normalizeRoomCode } from '../lib/format';
 import { CoverArt } from './CoverArt';
@@ -8,6 +8,7 @@ interface RoomsDirectoryProps {
   rooms: RoomSummary[];
   activeRoomCode: string | null;
   onJoinRoom: (code: string) => void;
+  onQuickCreateRoom: () => Promise<void>;
   onOpenCreateRoom: () => void;
 }
 
@@ -15,9 +16,11 @@ export function RoomsDirectory({
   rooms,
   activeRoomCode,
   onJoinRoom,
+  onQuickCreateRoom,
   onOpenCreateRoom,
 }: RoomsDirectoryProps) {
   const [joinCode, setJoinCode] = useState('');
+  const [creatingInstant, setCreatingInstant] = useState(false);
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -27,61 +30,94 @@ export function RoomsDirectory({
     setJoinCode('');
   };
 
-  return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-4 py-8 sm:px-6 lg:px-8">
-      <div className="flex flex-col gap-4 border-b border-line pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl">
-            Listening Rooms
-          </h1>
-          <p className="mt-2 max-w-xl text-sm text-ink-muted">
-            Host a public or private session, share your invite code, and hear every track in sync with friends.
-          </p>
-        </div>
+  const handleQuickCreate = async () => {
+    if (creatingInstant) return;
+    setCreatingInstant(true);
+    try {
+      await onQuickCreateRoom();
+    } finally {
+      setCreatingInstant(false);
+    }
+  };
 
-        <button
-          type="button"
-          onClick={onOpenCreateRoom}
-          className="flex h-10 items-center justify-center gap-2 rounded-lg bg-accent px-4 text-sm font-semibold text-white transition-colors hover:bg-accent-hover whitespace-nowrap shrink-0"
-        >
-          <Plus size={16} />
-          <span>Create Room</span>
-        </button>
+  return (
+    <div className="animate-view-in mx-auto flex w-full max-w-6xl flex-col gap-7 px-4 py-7 sm:px-6 lg:px-8">
+      <div className="flex flex-col gap-2 border-b border-line pb-5">
+        <h1 className="font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl">
+          Listen Together
+        </h1>
+        <p className="max-w-xl text-sm text-ink-muted">
+          Start a room in one tap to get a private code, or enter a friend&apos;s code to listen in sync.
+        </p>
       </div>
 
-      {/* Join by code */}
-      <form
-        onSubmit={handleJoinSubmit}
-        className="flex flex-col gap-4 rounded-xl border border-line bg-panel p-5 sm:flex-row sm:items-center"
-      >
-        <div className="min-w-0 flex-1">
-          <label htmlFor="join-room-code" className="text-sm font-semibold text-ink">
-            Join with a room code
-          </label>
-          <p className="mt-0.5 text-xs text-ink-muted">
-            Enter a code like <span className="font-mono-tabular text-ink">SR-LOFI</span> shared by a friend.
-          </p>
+      {/* Effortless 1-Tap Create + Code-Only Join */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="flex flex-col justify-between gap-4 rounded-2xl border border-line bg-panel p-5">
+          <div>
+            <h2 className="font-display text-lg font-bold text-ink">
+              Start a Room
+            </h2>
+            <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+              Create a code-only session immediately and share the short code with friends.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleQuickCreate}
+              disabled={creatingInstant}
+              className="flex h-10 items-center justify-center gap-2 rounded-xl bg-accent px-4 text-xs font-bold text-white shadow-sm transition-all hover:bg-accent-hover active:scale-[0.98] disabled:opacity-60 whitespace-nowrap"
+            >
+              <Plus size={15} />
+              <span>{creatingInstant ? 'Creating Room…' : 'Instant Room (Get Code)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={onOpenCreateRoom}
+              className="flex h-10 items-center justify-center gap-1.5 rounded-xl border border-line bg-surface/65 px-3.5 text-xs font-semibold text-ink transition-colors hover:border-line-strong hover:bg-surface whitespace-nowrap"
+            >
+              <SlidersHorizontal size={14} />
+              <span>Customize</span>
+            </button>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <input
-            id="join-room-code"
-            type="text"
-            maxLength={16}
-            value={joinCode}
-            onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
-            placeholder="SR-XXXX"
-            className="font-mono-tabular h-10 w-36 rounded-lg border border-line bg-canvas px-3 text-sm uppercase tracking-wider text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
-          />
-          <button
-            type="submit"
-            disabled={!joinCode.trim()}
-            className="flex h-10 items-center gap-1.5 rounded-lg bg-ink px-4 text-xs font-semibold text-panel transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
-          >
-            <span>Join</span>
-            <ArrowRight size={14} />
-          </button>
-        </div>
-      </form>
+
+        <form
+          onSubmit={handleJoinSubmit}
+          className="flex flex-col justify-between gap-4 rounded-2xl border border-line bg-panel p-5"
+        >
+          <div>
+            <label htmlFor="join-room-code" className="font-display flex items-center gap-2 text-lg font-bold text-ink">
+              <KeyRound size={17} className="text-accent" />
+              <span>Join via Code</span>
+            </label>
+            <p className="mt-1 text-xs leading-relaxed text-ink-muted">
+              Type just the code (like <span className="font-mono-tabular font-bold text-ink">LOFI</span> or{' '}
+              <span className="font-mono-tabular font-bold text-ink">SR-4K8P</span>) — no link required.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              id="join-room-code"
+              type="text"
+              maxLength={16}
+              value={joinCode}
+              onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+              placeholder="Enter room code…"
+              className="font-mono-tabular h-10 min-w-0 flex-1 rounded-xl border border-line bg-canvas px-3.5 text-sm font-bold uppercase tracking-wider text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={!joinCode.trim()}
+              className="flex h-10 items-center gap-1.5 rounded-xl bg-ink px-4 text-xs font-bold text-panel transition-all hover:opacity-90 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 whitespace-nowrap shrink-0"
+            >
+              <span>Join</span>
+              <ArrowRight size={14} />
+            </button>
+          </div>
+        </form>
+      </div>
 
       {/* Public Rooms Grid */}
       <section className="flex flex-col gap-4">

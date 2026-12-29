@@ -6,6 +6,7 @@ import {
   Feather,
   Film,
   Flame,
+  Globe,
   Headphones,
   Mic,
   Moon,
@@ -50,6 +51,8 @@ function GenreIcon({ icon }: { icon: GenreIconKey }) {
       return <Sun {...props} />;
     case 'zap':
       return <Zap {...props} />;
+    case 'globe':
+      return <Globe {...props} />;
   }
 }
 

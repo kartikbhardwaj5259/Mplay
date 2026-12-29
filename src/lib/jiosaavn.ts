@@ -315,6 +315,23 @@ export function getSaavnGenreQueries(genre: string): string[] {
       'indian jazz fusion instrumental',
       'smooth evening jazz instrumental',
     ],
+    'internet hits': [
+      'viral trending instagram reels songs',
+      'trending viral hindi english songs 2025',
+      'popular viral internet hits',
+    ],
+    'global pop': [
+      'english pop top hits billboard',
+      'global viral english pop songs',
+    ],
+    'indie acoustic': [
+      'anuv jain aditya rikhari indie',
+      'indian acoustic unplugged hits',
+    ],
+    'party remixes': [
+      'bollywood dj party remix hits',
+      'punjabi club dance mashup songs',
+    ],
   };
   return map[normalized] || [`${genre.trim()} hindi hits`, `best ${genre.trim()} songs`];
 }
