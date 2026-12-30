@@ -359,6 +359,7 @@ export function PlayerBar({
                 key={`meta-${track.id}`}
                 type="button"
                 onClick={onOpenNowPlaying}
+                aria-label="Expand Now Playing view"
                 className="animate-song-enter group min-w-0 flex-1 text-left focus-visible:outline-2 focus-visible:outline-accent"
               >
                 <p
@@ -370,17 +371,21 @@ export function PlayerBar({
                 >
                   {track.title}
                 </p>
-                <p
-                  className={`mt-0.5 truncate text-[11px] font-medium sm:text-xs ${
+                <div
+                  className={`mt-0.5 flex min-w-0 items-center text-[11px] font-medium sm:text-xs ${
                     miniPlayerBg === 'vivid-art' && hdArtwork ? 'text-white/80' : 'text-ink-muted'
                   }`}
                 >
-                  {track.artist}
-                  {track.source === 'jiosaavn' || track.source === 'youtube'
-                    ? ` · ${formatTrackQualityLabel(track)}`
-                    : ''}
-                  {track.isPreview ? ' · 30s preview' : ''}
-                </p>
+                  <span className="min-w-0 truncate">{track.artist}</span>
+                  {(track.source === 'jiosaavn' || track.source === 'youtube' || track.isPreview) && (
+                    <span className="shrink-0 whitespace-nowrap">
+                      {track.source === 'jiosaavn' || track.source === 'youtube'
+                        ? ` · ${formatTrackQualityLabel(track)}`
+                        : ''}
+                      {track.isPreview ? ' · 30s preview' : ''}
+                    </span>
+                  )}
+                </div>
                 {!miniPlayerCompact && (
                   <p
                     className={`font-mono-tabular mt-0.5 hidden text-[10px] font-medium sm:block ${
@@ -502,13 +507,13 @@ export function PlayerBar({
             className={`flex h-11 w-11 items-center justify-center rounded-full transition-all duration-150 focus-visible:outline-2 focus-visible:outline-accent sm:h-12 sm:w-12 ${
               !track || !canControl
                 ? 'liquid-glass-pill cursor-not-allowed text-ink-subtle opacity-65'
-                : 'bg-accent text-white shadow-[0_8px_22px_-4px_rgba(0,0,0,0.34),0_1px_0_rgba(255,255,255,0.4)_inset] hover:scale-105 hover:bg-accent-hover active:scale-95'
+                : 'bg-accent text-white shadow-[0_8px_22px_-4px_rgba(0,0,0,0.34),0_1px_0_rgba(255,255,255,0.4)_inset] hover:scale-105 hover:bg-accent-hover active:scale-90'
             }`}
           >
             {isPlaying ? (
-              <Pause size={18} fill="currentColor" />
+              <Pause size={18} fill="currentColor" className="animate-tab-pop" />
             ) : (
-              <Play size={18} fill="currentColor" className="ml-0.5" />
+              <Play size={18} fill="currentColor" className="ml-0.5 animate-tab-pop" />
             )}
           </button>
 

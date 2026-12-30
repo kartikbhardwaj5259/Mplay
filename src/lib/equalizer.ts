@@ -158,6 +158,7 @@ export function createWebAudioEqualizer(): WebAudioEqualizerEngine {
 
   const attachIfSafe = (audio: HTMLAudioElement, currentSrc: string) => {
     if (typeof window === 'undefined') return;
+    if (!latestSettings.enabled) return;
     if (connectedAudio === audio) return;
     // CRITICAL: Never bind createMediaElementSource to cross-origin CDN streams without CORS;
     // doing so permanently silences audio on that element in Chromium.
@@ -194,6 +195,9 @@ export function createWebAudioEqualizer(): WebAudioEqualizerEngine {
       bassNode.connect(ctx.destination);
       connectedAudio = audio;
       applyGains();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => {});
+      }
     } catch {
       // Leave playback unaffected if WebAudio fails to attach
     }

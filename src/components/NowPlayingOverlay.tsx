@@ -15,6 +15,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  User,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -85,6 +86,7 @@ interface NowPlayingOverlayProps {
   onShareTrack: (track: Track) => void;
   onResync: () => void;
   onOpenPanel: () => void;
+  onSelectArtist?: (artistName: string) => void;
 }
 
 export function NowPlayingOverlay({
@@ -133,6 +135,7 @@ export function NowPlayingOverlay({
   onShareTrack,
   onResync,
   onOpenPanel,
+  onSelectArtist,
 }: NowPlayingOverlayProps) {
   const effectiveDuration = duration > 0 ? duration : track.duration || 0;
   const clampedTime = Math.min(Math.max(0, currentTime), effectiveDuration || 0);
@@ -219,23 +222,25 @@ export function NowPlayingOverlay({
   const isVinyl = appearance.artworkMotion === 'vinyl';
   const isBreathe = appearance.artworkMotion === 'breathe';
 
-  const frameRadiusOuter = isVinyl
-    ? 'rounded-full p-2 sm:p-3'
-    : appearance.expandedCorners === 'sharp'
-    ? 'rounded-2xl p-1.5 sm:p-2'
-    : 'rounded-[32px] p-1.5 sm:rounded-[38px] sm:p-2.5';
-
   const frameRadiusInner = isVinyl
     ? 'rounded-full'
     : appearance.expandedCorners === 'sharp'
-    ? 'rounded-xl'
-    : 'rounded-[26px] sm:rounded-[30px]';
+    ? 'rounded-[20px] sm:rounded-[24px]'
+    : 'rounded-[28px] sm:rounded-[34px]';
+
+  const controllerSurfaceClass = isPureBlackBackdrop
+    ? 'bg-[#0B0B0F] border border-white/12 shadow-[0_24px_56px_-14px_rgba(0,0,0,0.85)]'
+    : 'bg-panel border border-line shadow-[0_22px_54px_-14px_rgba(15,23,42,0.22)] dark:shadow-[0_26px_62px_-14px_rgba(0,0,0,0.72)]';
+
+  const controllerControlClass = isPureBlackBackdrop
+    ? 'bg-[#17171E] border border-white/12 text-ink hover:bg-[#22222C]'
+    : 'bg-surface border border-line text-ink hover:bg-surface-hover';
 
   const consoleContent = (
     <div className="relative z-10 flex flex-col gap-3 sm:gap-4">
       {/* Track Metadata + Action Pills */}
       <div className="flex items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
+        <div key={`np-meta-${track.id}`} className="animate-song-enter min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-ink-muted">
             {appearance.showTechBadge && (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-bold text-accent ring-1 ring-accent/20">
@@ -258,9 +263,21 @@ export function NowPlayingOverlay({
           >
             {track.title}
           </h2>
-          <p className="mt-0.5 truncate text-sm font-semibold text-ink-muted sm:text-[15px]">
-            {track.artist}
-          </p>
+          {onSelectArtist ? (
+            <button
+              type="button"
+              onClick={() => onSelectArtist(track.artist)}
+              title={`Open ${track.artist} profile`}
+              className="mt-1 inline-flex max-w-full items-center gap-1.5 text-left text-sm font-semibold text-ink-muted transition-colors hover:text-accent hover:underline sm:text-[15px]"
+            >
+              <User size={14} className="shrink-0 opacity-75" />
+              <span className="truncate">{track.artist}</span>
+            </button>
+          ) : (
+            <p className="mt-0.5 truncate text-sm font-semibold text-ink-muted sm:text-[15px]">
+              {track.artist}
+            </p>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-2 pt-0.5">
@@ -268,8 +285,10 @@ export function NowPlayingOverlay({
             type="button"
             onClick={() => onToggleLike(track)}
             aria-label={isLiked ? 'Unlike track' : 'Like track'}
-            className={`liquid-glass-pill flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
-              isLiked ? 'bg-accent-soft text-accent ring-1 ring-accent/35' : 'text-ink-muted hover:text-ink'
+            className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+              isLiked
+                ? 'border-accent/35 bg-accent-soft text-accent'
+                : `${controllerControlClass} text-ink-muted hover:text-ink`
             }`}
           >
             <Heart
@@ -284,7 +303,7 @@ export function NowPlayingOverlay({
               onClick={() => onDownload(track)}
               aria-label="Download track"
               title={`Download ${track.fileExt.toUpperCase()}`}
-              className="liquid-glass-pill flex h-10 w-10 items-center justify-center rounded-full text-ink-muted transition-all duration-150 hover:scale-105 hover:text-ink active:scale-95 focus-visible:outline-2 focus-visible:outline-accent"
+              className={`flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${controllerControlClass} text-ink-muted hover:text-ink`}
             >
               <Download size={17} />
             </button>
@@ -349,7 +368,7 @@ export function NowPlayingOverlay({
           onClick={onPrev}
           disabled={!canControl}
           aria-label="Previous track"
-          className="liquid-glass-pill flex h-11 w-11 items-center justify-center rounded-full text-ink transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className={`flex h-11 w-11 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${controllerControlClass}`}
         >
           <SkipBack size={20} fill="currentColor" />
         </button>
@@ -359,7 +378,7 @@ export function NowPlayingOverlay({
           onClick={onTogglePlay}
           disabled={!canControl}
           aria-label={isPlaying ? 'Pause' : 'Play'}
-          className="flex h-[66px] w-[66px] items-center justify-center rounded-full bg-accent text-white shadow-[0_14px_34px_-4px_rgba(0,0,0,0.52),0_1.5px_1.5px_rgba(255,255,255,0.48)_inset] ring-1 ring-white/25 transition-all duration-150 hover:scale-105 hover:bg-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-subtle"
+          className="flex h-[66px] w-[66px] items-center justify-center rounded-full bg-accent text-white shadow-[0_14px_30px_-6px_rgba(0,0,0,0.45)] transition-all duration-150 hover:scale-105 hover:bg-accent-hover active:scale-90 disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-subtle"
         >
           {isPlaying ? (
             <Pause size={25} fill="currentColor" />
@@ -373,7 +392,7 @@ export function NowPlayingOverlay({
           onClick={onNext}
           disabled={!canControl}
           aria-label="Next track"
-          className="liquid-glass-pill flex h-11 w-11 items-center justify-center rounded-full text-ink transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35"
+          className={`flex h-11 w-11 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${controllerControlClass}`}
         >
           <SkipForward size={20} fill="currentColor" />
         </button>
@@ -386,7 +405,7 @@ export function NowPlayingOverlay({
             className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 ${
               repeatMode !== 'off'
                 ? 'bg-accent-soft text-accent ring-1 ring-accent/30'
-                : 'text-ink-muted hover:bg-white/25 hover:text-ink dark:hover:bg-white/10'
+                : 'text-ink-muted hover:bg-surface hover:text-ink'
             }`}
           >
             {repeatMode === 'one' ? <Repeat1 size={17} /> : <Repeat size={17} />}
@@ -399,7 +418,7 @@ export function NowPlayingOverlay({
             className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
               hasVotedSkip
                 ? 'bg-accent-soft text-accent ring-1 ring-accent/40'
-                : 'liquid-glass-pill text-ink hover:bg-white/40 dark:hover:bg-white/14'
+                : controllerControlClass
             }`}
           >
             <FastForward size={14} />
@@ -410,8 +429,12 @@ export function NowPlayingOverlay({
         )}
       </div>
 
-      {/* Bottom Utility Dock with Volume, Sleep Timer & Options */}
-      <div className="liquid-glass-pill flex flex-wrap items-center justify-between gap-2.5 rounded-full px-2.5 py-1.5">
+      {/* Solid Matte Utility Dock with Volume, Sleep Timer & Options */}
+      <div
+        className={`flex flex-wrap items-center justify-between gap-2.5 rounded-full border px-2.5 py-1.5 ${
+          isPureBlackBackdrop ? 'border-white/12 bg-[#14141A]' : 'border-line bg-surface'
+        }`}
+      >
         <div className="flex items-center gap-1.5 pl-0.5">
           <button
             type="button"
@@ -582,7 +605,7 @@ export function NowPlayingOverlay({
           {reactions.map((r) => (
             <div
               key={r.id}
-              className="animate-float-reaction liquid-glass-pill flex items-center gap-1.5 rounded-full px-3 py-1.5 text-base"
+              className="animate-float-reaction flex items-center gap-1.5 rounded-full border border-line bg-panel px-3 py-1.5 text-base shadow-lg"
             >
               <span>{r.emoji}</span>
               <span className="text-[11px] font-medium text-ink">{r.senderName}</span>
@@ -591,24 +614,32 @@ export function NowPlayingOverlay({
         </div>
       )}
 
-      {/* Top floating glass bar */}
+      {/* Top Navigation Bar */}
       <header className="relative z-10 flex min-h-16 shrink-0 items-center justify-between gap-3 px-4 pt-[env(safe-area-inset-top,0px)] sm:px-8">
         <button
           type="button"
           onClick={onClose}
           aria-label="Collapse Now Playing"
-          className={`liquid-glass-pill ${isFullscreen ? 'liquid-glass-pill-hero' : ''} flex h-10 w-10 items-center justify-center rounded-full text-ink transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent`}
+          className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+            isFullscreen
+              ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
+              : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
+          }`}
         >
           <ChevronDown size={20} />
         </button>
 
         <div
-          className={`liquid-glass-pill ${isFullscreen ? 'liquid-glass-pill-hero' : ''} flex max-w-[240px] items-center gap-2 rounded-full px-4 py-1.5 text-center sm:max-w-sm`}
+          className={`flex max-w-[240px] items-center gap-2 rounded-full border px-4 py-1.5 text-center shadow-xs sm:max-w-sm ${
+            isFullscreen
+              ? 'border-white/18 bg-black/70 text-white'
+              : 'border-line bg-panel text-ink'
+          }`}
         >
           <span className={isPlaying ? 'text-accent' : 'text-ink-subtle'}>
             <EqualizerBars playing={isPlaying} size="sm" />
           </span>
-          <p className="truncate text-[11px] font-bold tracking-wide text-ink">
+          <p className="truncate text-[11px] font-bold tracking-wide">
             {room ? `${room.name} · ${room.code}` : track.genre}
           </p>
         </div>
@@ -620,7 +651,11 @@ export function NowPlayingOverlay({
             onOpenPanel();
           }}
           aria-label={room ? 'Open room chat and queue' : 'Open playback queue'}
-          className={`liquid-glass-pill ${isFullscreen ? 'liquid-glass-pill-hero' : ''} flex h-10 items-center gap-2 rounded-full px-3.5 text-xs font-bold text-ink transition-all duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-2 focus-visible:outline-accent whitespace-nowrap shrink-0`}
+          className={`flex h-10 items-center gap-2 rounded-full border px-3.5 text-xs font-bold transition-all duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-2 focus-visible:outline-accent whitespace-nowrap shrink-0 ${
+            isFullscreen
+              ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
+              : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
+          }`}
         >
           {room ? <MessageSquare size={15} /> : <ListMusic size={15} />}
           <span className="hidden sm:inline">{room ? 'Room' : 'Queue'}</span>
@@ -635,13 +670,10 @@ export function NowPlayingOverlay({
       {/* Main Content Stage */}
       {isFullscreen ? (
         <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-end px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] pt-4 sm:px-8 sm:pb-[calc(2rem+env(safe-area-inset-bottom,0px))]">
-          <div className="liquid-glass-card liquid-glass-card-hero relative w-full max-w-[680px] rounded-[32px] p-5 sm:p-6">
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 overflow-hidden rounded-[32px]"
-            >
-              <div className="liquid-glass-sheen absolute inset-0" />
-            </div>
+          <div
+            data-testid="expanded-player-controller"
+            className={`animate-console-rise relative w-full max-w-[680px] rounded-[28px] p-5 sm:p-6 ${controllerSurfaceClass}`}
+          >
             {consoleContent}
           </div>
         </div>
@@ -657,51 +689,97 @@ export function NowPlayingOverlay({
                 isPlaying ? (isBreathe ? 'animate-art-breathe' : 'scale-100') : 'scale-[0.965]'
               }`}
             >
-              {backdropSrc && appearance.expandedBackdrop !== 'black' && appearance.expandedBackdrop !== 'minimal' && (
-                <img
-                  src={backdropSrc}
-                  alt=""
-                  aria-hidden="true"
-                  referrerPolicy="no-referrer"
-                  onError={handleBackdropError}
-                  className={`pointer-events-none absolute -inset-4 -z-10 h-[calc(100%+32px)] w-[calc(100%+32px)] rounded-[44px] object-cover blur-3xl transition-opacity duration-700 ${
-                    isPlaying ? 'opacity-60' : 'opacity-28'
-                  }`}
-                />
-              )}
-              <div className={`liquid-glass-artwork-frame ${frameRadiusOuter}`}>
-                <div
-                  className={`relative aspect-square w-full overflow-hidden ${frameRadiusInner} border border-white/40 bg-surface shadow-[0_26px_64px_-14px_rgba(0,0,0,0.48)] ring-1 ring-white/25 ${
-                    isVinyl ? `animate-vinyl-spin ${isPlaying ? '' : 'animate-vinyl-paused'}` : ''
-                  }`}
-                >
-                  <CoverArt
-                    src={hdArtwork}
-                    alt={track.title}
-                    loading="eager"
-                    fetchPriority="high"
-                    className="h-full w-full object-cover"
-                    iconSize={88}
+              {/* Layered ambient chromatic stage behind the artwork */}
+              {backdropSrc && appearance.expandedBackdrop !== 'minimal' && (
+                <>
+                  <img
+                    src={backdropSrc}
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    onError={handleBackdropError}
+                    className={`pointer-events-none absolute -inset-7 -z-20 h-[calc(100%+56px)] w-[calc(100%+56px)] ${
+                      isVinyl ? 'rounded-full' : 'rounded-[48px]'
+                    } object-cover blur-[54px] saturate-[1.95] transition-opacity duration-700 ${
+                      appearance.expandedBackdrop === 'black'
+                        ? isPlaying
+                          ? 'opacity-36'
+                          : 'opacity-16'
+                        : isPlaying
+                          ? 'opacity-65'
+                          : 'opacity-30'
+                    }`}
                   />
-                  {isVinyl && (
+                  <img
+                    src={backdropSrc}
+                    alt=""
+                    aria-hidden="true"
+                    referrerPolicy="no-referrer"
+                    onError={handleBackdropError}
+                    className={`pointer-events-none absolute inset-x-5 -bottom-6 top-8 -z-10 h-[calc(100%-8px)] w-[calc(100%-40px)] ${
+                      isVinyl ? 'rounded-full' : 'rounded-[36px]'
+                    } object-cover blur-2xl saturate-[1.8] transition-opacity duration-700 ${
+                      appearance.expandedBackdrop === 'black'
+                        ? isPlaying
+                          ? 'opacity-48'
+                          : 'opacity-22'
+                        : isPlaying
+                          ? 'opacity-78'
+                          : 'opacity-38'
+                    }`}
+                  />
+                </>
+              )}
+              <div
+                data-testid="expanded-artwork-frame"
+                className={`relative aspect-square w-full overflow-hidden ${frameRadiusInner} bg-surface shadow-[0_34px_76px_-16px_rgba(0,0,0,0.52),0_16px_32px_-10px_rgba(0,0,0,0.34),0_4px_12px_rgba(0,0,0,0.18)] dark:shadow-[0_38px_88px_-14px_rgba(0,0,0,0.84),0_16px_36px_-10px_rgba(0,0,0,0.62)] ${
+                  isVinyl ? `animate-vinyl-spin ${isPlaying ? '' : 'animate-vinyl-paused'}` : ''
+                }`}
+              >
+                <CoverArt
+                  src={hdArtwork}
+                  alt={track.title}
+                  loading="eager"
+                  fetchPriority="high"
+                  className="h-full w-full rounded-[inherit] object-cover contrast-[1.03] saturate-[1.06]"
+                  iconSize={88}
+                />
+                {/* Museum-grade optical studio lighting & top lacquer sheen (zero CSS border) */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-[inherit] bg-gradient-to-br from-white/18 via-transparent to-black/22 mix-blend-soft-light"
+                />
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 rounded-[inherit] bg-gradient-to-t from-black/14 via-transparent to-white/6 shadow-[inset_0_1.5px_0_rgba(255,255,255,0.3),inset_0_-1.5px_0_rgba(0,0,0,0.22)]"
+                />
+                {isVinyl && (
+                  <>
                     <span
                       aria-hidden="true"
-                      className="pointer-events-none absolute top-1/2 left-1/2 h-11 w-11 -translate-x-1/2 -translate-y-1/2 rounded-full border-4 border-white/80 bg-canvas/90 shadow-inner"
+                      className="pointer-events-none absolute inset-0 rounded-full opacity-30"
+                      style={{
+                        backgroundImage:
+                          'repeating-radial-gradient(circle at center, rgba(255,255,255,0.12) 0px, rgba(255,255,255,0.12) 1px, transparent 1px, transparent 5px)',
+                      }}
                     />
-                  )}
-                </div>
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute top-1/2 left-1/2 flex h-16 w-16 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full bg-gradient-to-br from-white/85 via-neutral-200/80 to-neutral-500/75 shadow-[0_6px_18px_rgba(0,0,0,0.42),inset_0_1px_2px_rgba(255,255,255,0.85)] dark:from-neutral-700 dark:via-neutral-800 dark:to-black"
+                    >
+                      <span className="h-4.5 w-4.5 rounded-full bg-canvas shadow-[inset_0_1px_3px_rgba(0,0,0,0.55)]" />
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
 
           <div className="relative mt-auto w-full max-w-xl shrink-0 self-center pt-2 lg:col-span-5 lg:mt-0 lg:max-w-none lg:self-end lg:pt-0">
-            <div className="liquid-glass-card relative rounded-[30px] p-4 sm:rounded-[34px] sm:p-6">
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-0 overflow-hidden rounded-[34px]"
-              >
-                <div className="liquid-glass-sheen absolute inset-0" />
-              </div>
+            <div
+              data-testid="expanded-player-controller"
+              className={`animate-console-rise relative rounded-[28px] p-4 sm:rounded-[32px] sm:p-6 ${controllerSurfaceClass}`}
+            >
               {consoleContent}
             </div>
           </div>

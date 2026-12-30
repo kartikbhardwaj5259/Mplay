@@ -124,6 +124,8 @@ export function YouTubePlayer({
   const readyRef = useRef(false);
   const loadedVideoIdRef = useRef<string | null>(null);
   const lastSeekNonceRef = useRef<number | null>(null);
+  const lastResumeNudgeMsRef = useRef(0);
+  const endedReportedForIdRef = useRef<string | null>(null);
 
   const propsRef = useRef({
     videoId,
@@ -187,23 +189,38 @@ export function YouTubePlayer({
             onReady: (e) => {
               if (cancelled) return;
               readyRef.current = true;
-              loadedVideoIdRef.current = videoId;
               const p = e.target;
+              const currentTargetId = propsRef.current.videoId;
+
+              // If user already switched to a non-YouTube track or paused/cleared before ready fired,
+              // stop immediately so old YouTube audio NEVER blends with <audio>.
+              if (!currentTargetId) {
+                loadedVideoIdRef.current = null;
+                try {
+                  p.mute();
+                  p.pauseVideo();
+                  p.stopVideo();
+                } catch {
+                  // Ignore
+                }
+                return;
+              }
+
               p.setPlaybackQuality?.(qualityHint);
-              p.setVolume(Math.round(propsRef.current.volume * 100));
+              p.setVolume(Math.round(Math.min(Math.max(propsRef.current.volume, 0), 1) * 100));
               if (propsRef.current.isMuted) {
                 p.mute();
               } else {
                 p.unMute();
               }
 
-              const currentTargetId = propsRef.current.videoId;
-              if (currentTargetId && currentTargetId !== videoId) {
-                loadedVideoIdRef.current = currentTargetId;
+              endedReportedForIdRef.current = null;
+              loadedVideoIdRef.current = currentTargetId;
+              if (currentTargetId !== videoId) {
                 if (propsRef.current.isPlaying) {
-                  p.loadVideoById({ videoId: currentTargetId, suggestedQuality: qualityHint });
+                  p.loadVideoById({ videoId: currentTargetId, startSeconds: 0, suggestedQuality: qualityHint });
                 } else {
-                  p.cueVideoById({ videoId: currentTargetId, suggestedQuality: qualityHint });
+                  p.cueVideoById({ videoId: currentTargetId, startSeconds: 0, suggestedQuality: qualityHint });
                 }
               } else if (propsRef.current.isPlaying) {
                 p.playVideo();
@@ -212,9 +229,24 @@ export function YouTubePlayer({
               }
             },
             onStateChange: (e) => {
-              if (cancelled || !propsRef.current.videoId) return;
+              if (cancelled || !propsRef.current.videoId) {
+                if (!propsRef.current.videoId && readyRef.current) {
+                  try {
+                    e.target.pauseVideo();
+                    e.target.stopVideo();
+                  } catch {
+                    // Ignore
+                  }
+                }
+                return;
+              }
+              const activeId = propsRef.current.videoId;
+              if (loadedVideoIdRef.current && loadedVideoIdRef.current !== activeId) {
+                return;
+              }
               const p = e.target;
               if (e.data === YT.PlayerState.PLAYING) {
+                endedReportedForIdRef.current = null;
                 p.setPlaybackQuality?.(propsRef.current.audioQuality === 'hd' ? 'hd1080' : 'default');
                 propsRef.current.onAutoplayBlocked(false);
                 const dur = p.getDuration();
@@ -222,7 +254,24 @@ export function YouTubePlayer({
                   propsRef.current.onDurationChange(dur);
                 }
               } else if (e.data === YT.PlayerState.ENDED) {
-                propsRef.current.onEnded();
+                if (endedReportedForIdRef.current !== activeId) {
+                  endedReportedForIdRef.current = activeId;
+                  propsRef.current.onEnded();
+                }
+              } else if (
+                e.data === YT.PlayerState.PAUSED &&
+                propsRef.current.isPlaying &&
+                document.visibilityState === 'hidden'
+              ) {
+                const now = Date.now();
+                if (now - lastResumeNudgeMsRef.current > 1500) {
+                  lastResumeNudgeMsRef.current = now;
+                  try {
+                    p.playVideo();
+                  } catch {
+                    // Ignore background autoplay restriction
+                  }
+                }
               }
             },
             onError: (e) => {
@@ -259,47 +308,44 @@ export function YouTubePlayer({
     };
   }, []);
 
-  // Load / swap / stop video when videoId changes
+  // Unified load / swap / play / pause controller so loadVideoById and playVideo never collide
   useEffect(() => {
     const p = playerRef.current;
     if (!p || !readyRef.current) return;
 
     if (!videoId) {
-      if (loadedVideoIdRef.current) {
-        try {
-          p.pauseVideo();
-          p.stopVideo();
-        } catch {
-          // Ignore
-        }
-        loadedVideoIdRef.current = null;
+      loadedVideoIdRef.current = null;
+      endedReportedForIdRef.current = null;
+      try {
+        p.mute();
+        p.pauseVideo();
+        p.stopVideo();
+      } catch {
+        // Ignore
       }
       return;
     }
 
     const qualityHint = audioQuality === 'hd' ? 'hd1080' : 'default';
-    if (loadedVideoIdRef.current !== videoId) {
-      loadedVideoIdRef.current = videoId;
-      try {
+    try {
+      if (propsRef.current.isMuted) {
+        p.mute();
+      } else {
+        p.unMute();
+      }
+      p.setVolume(Math.round(Math.min(Math.max(propsRef.current.volume, 0), 1) * 100));
+
+      if (loadedVideoIdRef.current !== videoId) {
+        loadedVideoIdRef.current = videoId;
+        endedReportedForIdRef.current = null;
         if (isPlaying) {
           p.loadVideoById({ videoId, startSeconds: 0, suggestedQuality: qualityHint });
         } else {
           p.cueVideoById({ videoId, startSeconds: 0, suggestedQuality: qualityHint });
         }
         p.setPlaybackQuality?.(qualityHint);
-      } catch {
-        // Ignore
-      }
-    }
-  }, [videoId, isPlaying, audioQuality]);
-
-  // Sync play / pause state
-  useEffect(() => {
-    const p = playerRef.current;
-    if (!p || !readyRef.current || !videoId) return;
-    try {
-      if (isPlaying) {
-        p.setPlaybackQuality?.(audioQuality === 'hd' ? 'hd1080' : 'default');
+      } else if (isPlaying) {
+        p.setPlaybackQuality?.(qualityHint);
         p.playVideo();
       } else {
         p.pauseVideo();
@@ -307,7 +353,7 @@ export function YouTubePlayer({
     } catch {
       // Ignore
     }
-  }, [isPlaying, videoId, audioQuality]);
+  }, [videoId, isPlaying, audioQuality]);
 
   // Sync volume & mute
   useEffect(() => {
@@ -338,15 +384,30 @@ export function YouTubePlayer({
     }
   }, [seekRequest, videoId]);
 
-  // Poll current time & duration while active
+  // Poll current time & duration while active, and detect stalled/blocked starts fast
   useEffect(() => {
-    if (!videoId) return;
+    let playIntentSinceMs = isPlaying && videoId ? Date.now() : 0;
+    let nudgedForIntent = false;
+    let stalledReported = false;
+
     const timer = window.setInterval(() => {
       const p = playerRef.current;
-      if (!p || !readyRef.current || loadedVideoIdRef.current !== videoId) return;
+      if (!p || !readyRef.current) return;
       try {
         const state = p.getPlayerState();
+        if (!videoId) {
+          if (state === 1 || state === 3) {
+            p.mute();
+            p.pauseVideo();
+            p.stopVideo();
+          }
+          return;
+        }
+        if (loadedVideoIdRef.current !== videoId) return;
         if (state === 1) {
+          playIntentSinceMs = 0;
+          nudgedForIntent = false;
+          stalledReported = false;
           const cur = p.getCurrentTime();
           const dur = p.getDuration();
           if (Number.isFinite(cur) && cur >= 0) {
@@ -355,19 +416,39 @@ export function YouTubePlayer({
           if (Number.isFinite(dur) && dur > 0) {
             propsRef.current.onDurationChange(dur);
           }
+        } else if (state === 0 && endedReportedForIdRef.current !== videoId) {
+          endedReportedForIdRef.current = videoId;
+          propsRef.current.onEnded();
+        } else if (propsRef.current.isPlaying && playIntentSinceMs > 0 && !stalledReported) {
+          const waitedMs = Date.now() - playIntentSinceMs;
+          if (waitedMs > 1400 && !nudgedForIntent && state !== 3) {
+            nudgedForIntent = true;
+            try {
+              p.playVideo();
+            } catch {
+              // Ignore nudge failure
+            }
+          } else if (waitedMs > 4200) {
+            stalledReported = true;
+            if (state === 2) {
+              propsRef.current.onAutoplayBlocked(true);
+            } else {
+              propsRef.current.onError(150);
+            }
+          }
         }
       } catch {
         // Ignore transient state reads
       }
     }, 250);
     return () => window.clearInterval(timer);
-  }, [videoId]);
+  }, [videoId, isPlaying]);
 
   return (
     <div
       ref={containerRef}
       aria-hidden="true"
-      className="pointer-events-none fixed right-0 bottom-0 -z-10 h-[200px] w-[200px] overflow-hidden opacity-[0.001]"
+      className="pointer-events-none fixed right-0 bottom-0 z-0 h-[200px] w-[200px] overflow-hidden opacity-[0.01]"
     />
   );
 }

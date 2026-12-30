@@ -64,15 +64,17 @@ export function BottomGlassNav({
             aria-label={item.label}
             title={item.label}
             aria-current={item.active ? 'page' : undefined}
-            className={`flex h-9 flex-1 items-center justify-center gap-2 px-3 text-xs font-bold transition-all duration-150 active:scale-[0.97] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+            className={`flex h-9 flex-1 items-center justify-center gap-2 px-3 text-xs font-bold transition-all duration-200 active:scale-[0.95] whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
               isDocked ? 'rounded-lg' : 'rounded-full'
             } ${
               item.active
-                ? 'glass-tab-active text-accent'
+                ? 'animate-tab-pop glass-tab-active text-accent'
                 : 'text-ink-muted hover:text-ink'
             }`}
           >
-            {item.icon}
+            <span className={`transition-transform duration-200 ${item.active ? 'scale-110' : ''}`}>
+              {item.icon}
+            </span>
             {showLabels && <span>{item.label}</span>}
             {showLabels && typeof item.meta === 'number' && (
               <span className="font-mono-tabular hidden text-[11px] font-medium opacity-70 sm:inline">

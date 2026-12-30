@@ -53,8 +53,8 @@ export function SleepTimerMenu({
   const triggerClass =
     variant === 'pill'
       ? isActive
-        ? 'glass-dock flex h-9 items-center gap-1.5 rounded-full px-3 text-accent ring-1 ring-accent/35 transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
-        : 'glass-dock flex h-9 w-9 items-center justify-center rounded-full text-ink-muted transition-colors hover:text-ink shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
+        ? 'flex h-9 items-center gap-1.5 rounded-full border border-accent/35 bg-accent-soft px-3 text-accent transition-all active:scale-95 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
+        : 'flex h-9 w-9 items-center justify-center rounded-full border border-line bg-panel text-ink-muted transition-all hover:text-ink active:scale-95 shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
       : `flex h-8 items-center justify-center gap-1 rounded-full transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
           isActive
             ? 'w-8 bg-accent-soft text-accent hover:bg-accent/15 sm:w-auto sm:px-2.5'

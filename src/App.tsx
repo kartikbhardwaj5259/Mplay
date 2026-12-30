@@ -8,7 +8,6 @@ import {
   Play,
   Radio,
   RefreshCw,
-  Search,
   Settings,
   Shuffle,
   Sun,
@@ -40,6 +39,7 @@ import {
   loadHistory,
   loadLikedTracks,
   loadRepeatMode,
+  loadSearchSource,
   loadShuffle,
   loadTheme,
   loadUserProfile,
@@ -52,6 +52,7 @@ import {
   saveHistory,
   saveLikedTracks,
   saveRepeatMode,
+  saveSearchSource,
   saveShuffle,
   saveTheme,
   saveUserProfile,
@@ -114,9 +115,11 @@ import { BottomGlassNav } from './components/BottomGlassNav';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
 import { ProfileModal } from './components/ProfileModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
+import { ArtistProfileModal } from './components/ArtistProfileModal';
 import { YouTubePlayer } from './components/YouTubePlayer';
+import { SearchView } from './components/SearchView';
+import { getSearchSourceLabel, type SearchSource } from './lib/searchSource';
 import {
-  filterSearchHistory,
   loadSearchHistory,
   recordSearchHistory,
   removeSearchHistoryEntry,
@@ -136,12 +139,21 @@ import {
   fetchGenreThumbnailsSmart,
   fetchTrendingTracksSmart,
   getCachedPlayableAudioUrl,
+  invalidateCachedTrackStream,
   isBackendCatalogFallbackActive,
   isNativeCapacitorApp,
   resolveDownloadAudioUrl,
+  resolveMultiSourceFallbackTrack,
   resolvePlayableAudioUrl,
   searchTracksSmart,
 } from './lib/mobileCatalog';
+import {
+  classifyAudioPauseEvent,
+  getActiveAudioEngine,
+  resolvePlaybackErrorAction,
+  shouldApplyPlaybackEpoch,
+  shouldAttemptYoutubeBackgroundHandoff,
+} from './lib/playbackStability';
 import {
   buildNativeMediaPayload,
   shouldSyncPositionUpdate,
@@ -158,8 +170,6 @@ import {
   type EqualizerSettings,
   type WebAudioEqualizerEngine,
 } from './lib/equalizer';
-
-type SearchSource = 'jiosaavn' | 'all' | 'audius' | 'youtube' | 'itunes';
 
 function SoundroomMark({ isPlaying = false }: { isPlaying?: boolean }) {
   return (
@@ -234,6 +244,7 @@ export default function App() {
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
+  const [selectedArtistName, setSelectedArtistName] = useState<string | null>(null);
   const [requestedSettingsDeck, setRequestedSettingsDeck] = useState<{
     deck: SettingsDeckId;
     nonce: number;
@@ -283,6 +294,14 @@ export default function App() {
   useEffect(() => {
     saveEqualizerSettings(equalizer);
     eqEngineRef.current?.applySettings(equalizer);
+    if (
+      equalizer.enabled &&
+      !isNativeCapacitorApp() &&
+      audioRef.current &&
+      audioRef.current.currentSrc
+    ) {
+      eqEngineRef.current?.attachIfSafe(audioRef.current, audioRef.current.currentSrc);
+    }
     void syncNativeEqualizer(equalizer);
   }, [equalizer]);
 
@@ -305,17 +324,15 @@ export default function App() {
   const trendingTracksCountRef = useRef(0);
   trendingTracksCountRef.current = trendingTracks.length;
 
-  // Search state (YT Music is the default search source across web & app)
+  // Search state (YT Music is the default main source; changed only in Settings)
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchSource, setSearchSource] = useState<SearchSource>('youtube');
+  const [searchSource, setSearchSource] = useState<SearchSource>(() => loadSearchSource());
   const [searchHistory, setSearchHistory] = useState<SearchHistoryEntry[]>(() => loadSearchHistory());
-  const [searchInputFocused, setSearchInputFocused] = useState(false);
   const [searchResults, setSearchResults] = useState<Track[]>([]);
   const [loadingSearch, setLoadingSearch] = useState(false);
   const [searchError, setSearchError] = useState('');
   const [likedFilter, setLikedFilter] = useState('');
   const [launchingTrackId, setLaunchingTrackId] = useState<string | null>(null);
-  const searchContainerRef = useRef<HTMLDivElement | null>(null);
   const launchTimerRef = useRef<number | null>(null);
 
   // Solo player state (used when not inside a room)
@@ -350,6 +367,12 @@ export default function App() {
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef(0);
   const loadedTrackIdRef = useRef<string | null>(null);
+  const playbackEpochRef = useRef(0);
+  const lastEpochTrackKeyRef = useRef<string | null>(null);
+  const streamRetryCountRef = useRef<Record<string, number>>({});
+  const ytHandoffAttemptedRef = useRef<Set<string>>(new Set());
+  const pendingHandoffSeekRef = useRef<{ trackId: string; positionSec: number } | null>(null);
+  const lastRecoveryAttemptMsRef = useRef(0);
   const suppressAudioPauseUntilRef = useRef(0);
   const hasStartedAudioRef = useRef(false);
   const audioQualityRef = useRef<AudioQualityMode>(audioQuality);
@@ -447,9 +470,20 @@ export default function App() {
       const audio = audioRef.current;
       if (!audio) return;
 
-      if (!playback.currentTrack) {
+      const track = playback.currentTrack;
+      const roomTrackKey = track ? `room:${activeRoomCodeRef.current || ''}:${track.id}` : 'room:none';
+      if (lastEpochTrackKeyRef.current !== roomTrackKey) {
+        lastEpochTrackKeyRef.current = roomTrackKey;
+        playbackEpochRef.current += 1;
+      }
+      const requestEpoch = playbackEpochRef.current;
+
+      if (!track) {
+        suppressAudioPauseUntilRef.current = Date.now() + 900;
+        hasStartedAudioRef.current = false;
         audio.pause();
         audio.removeAttribute('src');
+        audio.load();
         loadedTrackIdRef.current = null;
         setCurrentTime(0);
         setDuration(0);
@@ -457,7 +491,6 @@ export default function App() {
         return;
       }
 
-      const track = playback.currentTrack;
       const effectiveNow = serverNow ?? Date.now() + clockOffsetRef.current;
       const targetPos = playback.isPlaying
         ? Math.min(
@@ -466,10 +499,13 @@ export default function App() {
           )
         : Math.min(track.duration, Math.max(0, playback.positionSec));
 
-      // YouTube HD tracks use the official YouTube IFrame Player engine
-      if (track.source === 'youtube') {
+      // Strict engine exclusivity: stop HTMLAudio immediately when YouTube owns playback
+      if (getActiveAudioEngine(track) !== 'html-audio') {
+        suppressAudioPauseUntilRef.current = Date.now() + 900;
+        hasStartedAudioRef.current = false;
         audio.pause();
         audio.removeAttribute('src');
+        audio.load();
         loadedTrackIdRef.current = null;
         setDuration(track.duration);
         setCurrentTime(targetPos);
@@ -485,7 +521,19 @@ export default function App() {
       const loadKey = `${track.id}:${quality}`;
 
       const applySyncedPlayback = (src?: string) => {
+        if (
+          !shouldApplyPlaybackEpoch({
+            requestEpoch,
+            currentEpoch: playbackEpochRef.current,
+            requestedTrackId: track.id,
+            activeTrackId: activeRoomRef.current?.playback.currentTrack?.id,
+          })
+        ) {
+          return;
+        }
         if (src && loadedTrackIdRef.current !== loadKey) {
+          suppressAudioPauseUntilRef.current = Date.now() + 900;
+          hasStartedAudioRef.current = false;
           audio.src = src;
           loadedTrackIdRef.current = loadKey;
           if (!isNativeCapacitorApp()) {
@@ -515,6 +563,7 @@ export default function App() {
               setAutoplayBlocked(true);
             });
         } else {
+          suppressAudioPauseUntilRef.current = Date.now() + 700;
           audio.pause();
           setAutoplayBlocked(false);
         }
@@ -525,6 +574,10 @@ export default function App() {
         return;
       }
 
+      // Immediately pause previous audio stream while fetching next track URL so songs never blend
+      suppressAudioPauseUntilRef.current = Date.now() + 900;
+      audio.pause();
+
       const cachedSrc = getCachedPlayableAudioUrl(track, quality);
       if (cachedSrc) {
         applySyncedPlayback(cachedSrc);
@@ -533,12 +586,7 @@ export default function App() {
 
       void resolvePlayableAudioUrl(track, quality)
         .then((resolvedSrc) => {
-          if (
-            activeRoomRef.current?.playback.currentTrack?.id !== track.id ||
-            audioQualityRef.current !== quality
-          ) {
-            return;
-          }
+          if (audioQualityRef.current !== quality) return;
           applySyncedPlayback(resolvedSrc);
         })
         .catch(() => {});
@@ -551,21 +599,33 @@ export default function App() {
     if (activeRoom) return;
     const audio = audioRef.current;
     if (!audio) return;
+
+    const soloTrackKey = soloTrack ? `solo:${soloTrack.id}` : 'solo:none';
+    if (lastEpochTrackKeyRef.current !== soloTrackKey) {
+      lastEpochTrackKeyRef.current = soloTrackKey;
+      playbackEpochRef.current += 1;
+    }
+    const requestEpoch = playbackEpochRef.current;
+
     if (!soloTrack) {
-      suppressAudioPauseUntilRef.current = Date.now() + 800;
+      suppressAudioPauseUntilRef.current = Date.now() + 900;
       hasStartedAudioRef.current = false;
       audio.pause();
       audio.removeAttribute('src');
+      audio.load();
       loadedTrackIdRef.current = null;
       setCurrentTime(0);
       setDuration(0);
       return;
     }
-    if (soloTrack.source === 'youtube') {
-      suppressAudioPauseUntilRef.current = Date.now() + 800;
+
+    // Strict engine exclusivity: stop HTMLAudio cleanly when switching to YouTube
+    if (getActiveAudioEngine(soloTrack) !== 'html-audio') {
+      suppressAudioPauseUntilRef.current = Date.now() + 900;
       hasStartedAudioRef.current = false;
       audio.pause();
       audio.removeAttribute('src');
+      audio.load();
       loadedTrackIdRef.current = null;
       setDuration(soloTrack.duration);
       setCurrentTime(0);
@@ -577,7 +637,17 @@ export default function App() {
     const loadKey = `${soloTrack.id}:${audioQuality}`;
 
     const attemptPlay = () => {
-      if (cancelled) return;
+      if (
+        cancelled ||
+        !shouldApplyPlaybackEpoch({
+          requestEpoch,
+          currentEpoch: playbackEpochRef.current,
+          requestedTrackId: soloTrack.id,
+          activeTrackId: soloTrackRef.current?.id,
+        })
+      ) {
+        return;
+      }
       eqEngineRef.current?.resume();
       const playPromise = audio.play();
       if (!playPromise) return;
@@ -598,7 +668,16 @@ export default function App() {
           // Transient buffer failure on slow CDN edge: retry once when ready
           const retryOnReady = () => {
             audio.removeEventListener('canplay', retryOnReady);
-            if (!cancelled && soloPlayingRef.current && soloTrackRef.current?.id === soloTrack.id) {
+            if (
+              !cancelled &&
+              soloPlayingRef.current &&
+              shouldApplyPlaybackEpoch({
+                requestEpoch,
+                currentEpoch: playbackEpochRef.current,
+                requestedTrackId: soloTrack.id,
+                activeTrackId: soloTrackRef.current?.id,
+              })
+            ) {
               eqEngineRef.current?.resume();
               void audio.play().then(() => setAutoplayBlocked(false)).catch(() => {});
             }
@@ -608,18 +687,41 @@ export default function App() {
     };
 
     const applySoloSrcAndPlayback = (src?: string) => {
-      if (cancelled) return;
+      if (
+        cancelled ||
+        !shouldApplyPlaybackEpoch({
+          requestEpoch,
+          currentEpoch: playbackEpochRef.current,
+          requestedTrackId: soloTrack.id,
+          activeTrackId: soloTrackRef.current?.id,
+        })
+      ) {
+        return;
+      }
       if (src && loadedTrackIdRef.current !== loadKey) {
         suppressAudioPauseUntilRef.current = Date.now() + 900;
         hasStartedAudioRef.current = false;
+        const handoffSeek =
+          pendingHandoffSeekRef.current?.trackId === soloTrack.id
+            ? pendingHandoffSeekRef.current.positionSec
+            : 0;
         const preservePos =
-          loadedTrackIdRef.current?.startsWith(`${soloTrack.id}:`) ? audio.currentTime || 0 : 0;
+          handoffSeek > 1
+            ? handoffSeek
+            : loadedTrackIdRef.current?.startsWith(`${soloTrack.id}:`)
+              ? audio.currentTime || 0
+              : 0;
+        if (pendingHandoffSeekRef.current?.trackId === soloTrack.id) {
+          pendingHandoffSeekRef.current = null;
+        }
         audio.src = src;
         loadedTrackIdRef.current = loadKey;
         if (!isNativeCapacitorApp()) {
           eqEngineRef.current?.attachIfSafe(audio, src);
         }
+        audio.load();
         if (preservePos > 0.5) {
+          setDuration(soloTrack.duration || 0);
           const restore = () => {
             try {
               audio.currentTime = preservePos;
@@ -630,33 +732,65 @@ export default function App() {
           };
           audio.addEventListener('loadedmetadata', restore);
         } else {
+          setDuration(soloTrack.duration || 0);
           setCurrentTime(0);
         }
       }
       if (soloPlaying) {
         attemptPlay();
       } else {
-        suppressAudioPauseUntilRef.current = Date.now() + 600;
+        suppressAudioPauseUntilRef.current = Date.now() + 700;
         audio.pause();
       }
     };
 
     if (loadedTrackIdRef.current === loadKey) {
       applySoloSrcAndPlayback();
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
+
+    // Pause old stream synchronously before async URL lookup so songs never overlap or blend
+    suppressAudioPauseUntilRef.current = Date.now() + 900;
+    hasStartedAudioRef.current = false;
+    audio.pause();
 
     const syncSrc = getCachedPlayableAudioUrl(soloTrack, audioQuality);
     if (syncSrc) {
       applySoloSrcAndPlayback(syncSrc);
-      return;
+      return () => {
+        cancelled = true;
+      };
     }
 
     void resolvePlayableAudioUrl(soloTrack, audioQuality)
       .then((resolvedSrc) => {
         applySoloSrcAndPlayback(resolvedSrc);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (cancelled) return;
+        void resolveMultiSourceFallbackTrack(soloTrack)
+          .then((alt) => {
+            if (
+              cancelled ||
+              !alt ||
+              !shouldApplyPlaybackEpoch({
+                requestEpoch,
+                currentEpoch: playbackEpochRef.current,
+                requestedTrackId: soloTrack.id,
+                activeTrackId: soloTrackRef.current?.id,
+              })
+            ) {
+              return;
+            }
+            setDuration(alt.duration || 0);
+            setCurrentTime(0);
+            setSoloTrack(alt);
+            setSoloPlaying(true);
+          })
+          .catch(() => {});
+      });
 
     return () => {
       cancelled = true;
@@ -670,10 +804,31 @@ export default function App() {
     }
   }, [volume, isMuted]);
 
-  // Audio element events
+  // Audio element events & resilient background recovery
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+
+    const recoverAudioPlay = () => {
+      const now = Date.now();
+      if (now - lastRecoveryAttemptMsRef.current < 900) return;
+      lastRecoveryAttemptMsRef.current = now;
+      window.setTimeout(() => {
+        const cur = activeRoomRef.current
+          ? activeRoomRef.current.playback.currentTrack
+          : soloTrackRef.current;
+        if (
+          getActiveAudioEngine(cur) === 'html-audio' &&
+          isPlayingRef.current &&
+          audio.paused &&
+          !audio.ended &&
+          Boolean(audio.currentSrc)
+        ) {
+          eqEngineRef.current?.resume();
+          void audio.play().catch(() => {});
+        }
+      }, 180);
+    };
 
     const handleTimeUpdate = () => {
       setCurrentTime(audio.currentTime || 0);
@@ -683,17 +838,28 @@ export default function App() {
       setAutoplayBlocked(false);
     };
     const handleExternalPause = () => {
-      if (
-        !activeRoomRef.current &&
-        soloPlayingRef.current &&
-        hasStartedAudioRef.current &&
-        audio.currentTime > 1.2 &&
-        !audio.seeking &&
-        !audio.ended &&
-        Boolean(audio.currentSrc) &&
-        Date.now() >= suppressAudioPauseUntilRef.current
-      ) {
+      const decision = classifyAudioPauseEvent({
+        inRoom: Boolean(activeRoomRef.current),
+        expectedPlaying: isPlayingRef.current,
+        hasStarted: hasStartedAudioRef.current,
+        currentTime: audio.currentTime || 0,
+        seeking: audio.seeking,
+        ended: audio.ended,
+        hasCurrentSrc: Boolean(audio.currentSrc),
+        readyState: audio.readyState,
+        suppressedUntilMs: suppressAudioPauseUntilRef.current,
+        nowMs: Date.now(),
+        visibilityState: typeof document !== 'undefined' ? document.visibilityState : 'visible',
+      });
+      if (decision === 'accept-external-pause') {
         setSoloPlaying(false);
+      } else if (decision === 'recover-playback') {
+        recoverAudioPlay();
+      }
+    };
+    const handleStalled = () => {
+      if (isPlayingRef.current && !audio.ended) {
+        recoverAudioPlay();
       }
     };
     const handleLoadedMetadata = () => {
@@ -721,12 +887,90 @@ export default function App() {
       handlePlaybackEndedRef.current();
     };
     const handleError = () => {
+      const cur = activeRoomRef.current
+        ? activeRoomRef.current.playback.currentTrack
+        : soloTrackRef.current;
+      if (!cur || getActiveAudioEngine(cur) !== 'html-audio') return;
+
+      const retries = streamRetryCountRef.current[cur.id] ?? 0;
+      const hasNext = activeRoomRef.current
+        ? activeRoomRef.current.queue.length > 0 && canControlRef.current
+        : soloQueueRef.current.length > 0;
+      const action = resolvePlaybackErrorAction({
+        retryCount: retries,
+        maxRetries: 1,
+        hasNextTrack: hasNext,
+        autoplayEnabled: !activeRoomRef.current && autoplayRef.current,
+      });
+
+      if (action === 'retry-stream') {
+        streamRetryCountRef.current[cur.id] = retries + 1;
+        const requestEpoch = playbackEpochRef.current;
+        const resumeAt = audio.currentTime || 0;
+        invalidateCachedTrackStream(cur.id);
+        loadedTrackIdRef.current = null;
+        void resolvePlayableAudioUrl(cur, audioQualityRef.current)
+          .then((freshSrc) => {
+            const activeTrack = activeRoomRef.current
+              ? activeRoomRef.current.playback.currentTrack
+              : soloTrackRef.current;
+            if (
+              !freshSrc ||
+              !shouldApplyPlaybackEpoch({
+                requestEpoch,
+                currentEpoch: playbackEpochRef.current,
+                requestedTrackId: cur.id,
+                activeTrackId: activeTrack?.id,
+              })
+            ) {
+              return;
+            }
+            suppressAudioPauseUntilRef.current = Date.now() + 900;
+            audio.src = freshSrc;
+            loadedTrackIdRef.current = `${cur.id}:${audioQualityRef.current}`;
+            audio.load();
+            if (resumeAt > 0.5) {
+              const restore = () => {
+                try {
+                  audio.currentTime = resumeAt;
+                } catch {
+                  // Ignore
+                }
+                audio.removeEventListener('loadedmetadata', restore);
+              };
+              audio.addEventListener('loadedmetadata', restore);
+            }
+            if (isPlayingRef.current) {
+              eqEngineRef.current?.resume();
+              void audio.play().catch(() => {});
+            }
+          })
+          .catch(() => {
+            if (hasNext || (!activeRoomRef.current && autoplayRef.current)) {
+              handlePlaybackEndedRef.current();
+            } else {
+              showToast('Could not stream this track. Try another track.');
+            }
+          });
+        return;
+      }
+
+      if (action === 'advance-next') {
+        showToast('Stream interrupted — skipping to next track.');
+        handlePlaybackEndedRef.current();
+        return;
+      }
+
       showToast('Could not stream this track. Try another track.');
+      if (!activeRoomRef.current) {
+        setSoloPlaying(false);
+      }
     };
 
     audio.addEventListener('timeupdate', handleTimeUpdate);
     audio.addEventListener('playing', handlePlaying);
     audio.addEventListener('pause', handleExternalPause);
+    audio.addEventListener('stalled', handleStalled);
     audio.addEventListener('loadedmetadata', handleLoadedMetadata);
     audio.addEventListener('ended', handleEnded);
     audio.addEventListener('error', handleError);
@@ -734,6 +978,7 @@ export default function App() {
       audio.removeEventListener('timeupdate', handleTimeUpdate);
       audio.removeEventListener('playing', handlePlaying);
       audio.removeEventListener('pause', handleExternalPause);
+      audio.removeEventListener('stalled', handleStalled);
       audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
       audio.removeEventListener('ended', handleEnded);
       audio.removeEventListener('error', handleError);
@@ -791,7 +1036,29 @@ export default function App() {
         setSoloTrack(nextTrack);
         setSoloPlaying(true);
       } else {
-        setSoloPlaying(false);
+        // Fetch related tracks asynchronously when local candidates are exhausted
+        const requestEpoch = playbackEpochRef.current;
+        void fetchRelatedTracksRef.current(finished, [], 6)
+          .then((fetched) => {
+            if (
+              playbackEpochRef.current !== requestEpoch ||
+              soloTrackRef.current?.id !== finished.id ||
+              fetched.length === 0
+            ) {
+              if (fetched.length === 0) setSoloPlaying(false);
+              return;
+            }
+            const [nextTrack, ...rest] = fetched;
+            autoQueuedIdsRef.current = new Set(rest.map((t) => t.id));
+            autoQueuedForTrackRef.current = null;
+            setSoloHistory((h) => [finished, ...h.filter((t) => t.id !== finished.id)].slice(0, 40));
+            setSoloQueue(rest);
+            setSoloTrack(nextTrack);
+            setSoloPlaying(true);
+          })
+          .catch(() => {
+            setSoloPlaying(false);
+          });
       }
     } else {
       setSoloPlaying(false);
@@ -802,43 +1069,67 @@ export default function App() {
   handlePlaybackEndedRef.current = handlePlaybackEnded;
 
   const embedFallbackAttemptedRef = useRef<Set<string>>(new Set());
+  const embedFallbackInFlightRef = useRef<Set<string>>(new Set());
 
   const handleYouTubeError = useCallback(
     (code: number) => {
-      const restricted = code === 101 || code === 150 || code === 100;
-      const activeSolo = soloTrackRef.current;
-      if (
-        restricted &&
-        !activeRoomRef.current &&
-        activeSolo &&
-        !embedFallbackAttemptedRef.current.has(activeSolo.id)
-      ) {
-        embedFallbackAttemptedRef.current.add(activeSolo.id);
-        const q = `${activeSolo.title.split(/[|(]/)[0].trim()} ${activeSolo.artist}`.trim();
-        searchTracksSmart({ query: q, source: 'jiosaavn', limit: 3 })
-          .then((tracks) => {
-            const alt = tracks[0];
-            if (alt && soloTrackRef.current?.id === activeSolo.id) {
-              setSoloTrack({
-                ...alt,
-                artworkUrl: activeSolo.artworkUrl || alt.artworkUrl,
-              });
-              setSoloPlaying(true);
-              return;
-            }
-            const hasNext = soloQueueRef.current.length > 0;
-            if (hasNext) {
-              showToast('This YouTube track blocks embedding — skipping to next.');
-              handlePlaybackEnded();
-            } else {
-              showToast('This YouTube track blocks embedding. Try another song.');
-              setSoloPlaying(false);
-            }
-          })
-          .catch(() => {
-            setSoloPlaying(false);
-          });
-        return;
+      const restricted = code === 101 || code === 150 || code === 100 || code === 153;
+      const room = activeRoomRef.current;
+      const activeTrack = room ? room.playback.currentTrack : soloTrackRef.current;
+
+      if (activeTrack && activeTrack.source === 'youtube') {
+        if (embedFallbackInFlightRef.current.has(activeTrack.id)) {
+          return;
+        }
+        if (!embedFallbackAttemptedRef.current.has(activeTrack.id)) {
+          embedFallbackAttemptedRef.current.add(activeTrack.id);
+          embedFallbackInFlightRef.current.add(activeTrack.id);
+          const requestEpoch = playbackEpochRef.current;
+
+          void resolveMultiSourceFallbackTrack(activeTrack)
+            .then((alt) => {
+              embedFallbackInFlightRef.current.delete(activeTrack.id);
+              const currentActive = activeRoomRef.current
+                ? activeRoomRef.current.playback.currentTrack
+                : soloTrackRef.current;
+              if (!currentActive || currentActive.id !== activeTrack.id) return;
+
+              if (alt) {
+                if (activeRoomRef.current) {
+                  if (canControlRef.current) {
+                    sendWs({ type: 'playback:load', track: alt, autoPlay: true });
+                    return;
+                  }
+                } else if (playbackEpochRef.current === requestEpoch) {
+                  setDuration(alt.duration || 0);
+                  setCurrentTime(0);
+                  setSoloTrack(alt);
+                  setSoloPlaying(true);
+                  return;
+                }
+              }
+
+              const hasNext = activeRoomRef.current
+                ? activeRoomRef.current.queue.length > 0 && canControlRef.current
+                : soloQueueRef.current.length > 0;
+              if (hasNext) {
+                showToast('Could not play this YouTube stream — skipping to next.');
+                handlePlaybackEnded();
+              } else {
+                showToast('This YouTube track could not be played. Try another song.');
+                if (!activeRoomRef.current) {
+                  setSoloPlaying(false);
+                }
+              }
+            })
+            .catch(() => {
+              embedFallbackInFlightRef.current.delete(activeTrack.id);
+              if (!activeRoomRef.current) {
+                setSoloPlaying(false);
+              }
+            });
+          return;
+        }
       }
 
       const hasNext = activeRoomRef.current
@@ -862,7 +1153,7 @@ export default function App() {
         }
       }
     },
-    [handlePlaybackEnded, showToast]
+    [handlePlaybackEnded, sendWs, showToast]
   );
 
   const canControlRef = useRef(canControl);
@@ -937,6 +1228,8 @@ export default function App() {
     },
     []
   );
+  const fetchRelatedTracksRef = useRef(fetchRelatedTracks);
+  fetchRelatedTracksRef.current = fetchRelatedTracks;
 
   // WebSocket lifecycle with auto-reconnect + clock sync
   useEffect(() => {
@@ -1266,18 +1559,6 @@ export default function App() {
     };
   }, [searchQuery, searchSource, view]);
 
-  // Close search history popup when clicking outside search bar container
-  useEffect(() => {
-    if (view !== 'search' || !searchInputFocused) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (searchContainerRef.current && !searchContainerRef.current.contains(e.target as Node)) {
-        setSearchInputFocused(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    return () => document.removeEventListener('mousedown', onPointerDown);
-  }, [searchInputFocused, view]);
-
   useEffect(() => {
     return () => {
       if (launchTimerRef.current) window.clearTimeout(launchTimerRef.current);
@@ -1295,19 +1576,21 @@ export default function App() {
     [searchSource]
   );
 
-  const filteredSearchHistory = useMemo(
-    () => filterSearchHistory(searchHistory, searchQuery, 7),
-    [searchHistory, searchQuery]
+  const handleChangeSearchSource = useCallback(
+    (nextSource: SearchSource) => {
+      setSearchSource(nextSource);
+      saveSearchSource(nextSource);
+      showToast(`Search source set to ${getSearchSourceLabel(nextSource)}`);
+    },
+    [showToast]
   );
 
   const handleSelectSearchHistory = useCallback(
     (entry: SearchHistoryEntry) => {
       setSearchQuery(entry.query);
-      setSearchSource(entry.source);
-      setSearchInputFocused(false);
-      commitSearchHistory(entry.query, entry.source);
+      commitSearchHistory(entry.query, searchSource);
     },
-    [commitSearchHistory]
+    [commitSearchHistory, searchSource]
   );
 
   const handleRemoveSearchHistory = useCallback((queryToRemove: string) => {
@@ -1321,7 +1604,6 @@ export default function App() {
   const handleClearSearchHistory = useCallback(() => {
     setSearchHistory([]);
     saveSearchHistory([]);
-    setSearchInputFocused(false);
   }, []);
 
   // Record played track into listening history whenever current track changes
@@ -1398,6 +1680,7 @@ export default function App() {
   // Playback handlers
   const handlePlayTrack = useCallback(
     (track: Track) => {
+      eqEngineRef.current?.resume();
       triggerSongLaunch(track.id);
       recordTrackPlayed(track);
       if (activeRoom) {
@@ -1417,9 +1700,11 @@ export default function App() {
         sendWs({ type: 'playback:load', track, autoPlay: true });
       } else {
         if (soloTrack?.id === track.id) {
+          suppressAudioPauseUntilRef.current = Date.now() + 900;
           setSoloPlaying((p) => !p);
           return;
         }
+        suppressAudioPauseUntilRef.current = Date.now() + 900;
         setSoloTrack((cur) => {
           if (cur) setSoloHistory((h) => [cur, ...h.filter((t) => t.id !== cur.id)].slice(0, 40));
           return track;
@@ -1432,6 +1717,7 @@ export default function App() {
 
   const handleTogglePlay = useCallback(() => {
     if (!currentTrack) return;
+    eqEngineRef.current?.resume();
     if (activeRoom) {
       if (!canControl) return;
       if (activeRoom.playback.isPlaying) {
@@ -1440,6 +1726,7 @@ export default function App() {
         sendWs({ type: 'playback:play', positionSec: currentTimeRef.current });
       }
     } else {
+      suppressAudioPauseUntilRef.current = Date.now() + 900;
       setSoloPlaying((p) => !p);
     }
   }, [activeRoom, canControl, currentTrack, sendWs]);
@@ -1738,6 +2025,10 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (selectedArtistName) {
+          setSelectedArtistName(null);
+          return;
+        }
         if (nowPlayingOpen) {
           setNowPlayingOpen(false);
           return;
@@ -1786,6 +2077,7 @@ export default function App() {
     handleTogglePlay,
     mobileRightOpen,
     nowPlayingOpen,
+    selectedArtistName,
     showCreateRoomModal,
     showProfileModal,
   ]);
@@ -1872,41 +2164,112 @@ export default function App() {
     });
   }, []);
 
-  // Keep YouTube-searched tracks playing smoothly in background on Android APK via direct HD audio handoff
+  // Keep playback continuous in background: resume WebAudio, recover stalled <audio>, and handoff YouTube tracks cleanly
   useEffect(() => {
-    if (!isNativeCapacitorApp()) return;
     const onVisibilityChange = () => {
-      if (document.visibilityState !== 'hidden') return;
-      const cur = soloTrackRef.current;
-      if (activeRoomRef.current || !isPlayingRef.current || !cur || cur.source !== 'youtube') {
+      eqEngineRef.current?.resume();
+
+      if (document.visibilityState === 'visible') {
+        const audio = audioRef.current;
+        const activeTrack = activeRoomRef.current
+          ? activeRoomRef.current.playback.currentTrack
+          : soloTrackRef.current;
+        if (
+          audio &&
+          getActiveAudioEngine(activeTrack) === 'html-audio' &&
+          isPlayingRef.current &&
+          audio.paused &&
+          !audio.ended &&
+          Boolean(audio.currentSrc)
+        ) {
+          void audio.play().catch(() => {});
+        }
         return;
       }
+
+      const cur = soloTrackRef.current;
+      if (
+        !cur ||
+        !shouldAttemptYoutubeBackgroundHandoff({
+          inRoom: Boolean(activeRoomRef.current),
+          isPlaying: isPlayingRef.current,
+          trackSource: cur.source,
+          visibilityState: document.visibilityState,
+          alreadyAttemptedForTrack: ytHandoffAttemptedRef.current.has(cur.id),
+        })
+      ) {
+        return;
+      }
+
+      ytHandoffAttemptedRef.current.add(cur.id);
+      const requestEpoch = playbackEpochRef.current;
       const resumeAt = currentTimeRef.current;
-      const q = `${cur.title.split(/[|(]/)[0].trim()} ${cur.artist}`.trim();
-      void searchTracksSmart({ query: q, source: 'jiosaavn', limit: 1 })
-        .then((tracks) => {
-          const alt = tracks[0];
-          if (!alt || soloTrackRef.current?.id !== cur.id) return;
-          setSoloTrack({
-            ...alt,
-            artworkUrl: cur.artworkUrl || alt.artworkUrl,
-          });
+      void resolveMultiSourceFallbackTrack(cur)
+        .then((alt) => {
+          if (
+            playbackEpochRef.current !== requestEpoch ||
+            soloTrackRef.current?.id !== cur.id ||
+            !isPlayingRef.current ||
+            !alt
+          ) {
+            return;
+          }
+          if (resumeAt > 2 && resumeAt < alt.duration) {
+            pendingHandoffSeekRef.current = { trackId: alt.id, positionSec: resumeAt };
+          }
+          setDuration(alt.duration || 0);
+          setSoloTrack(alt);
           setSoloPlaying(true);
-          window.setTimeout(() => {
-            if (audioRef.current && resumeAt > 2 && resumeAt < alt.duration) {
-              try {
-                audioRef.current.currentTime = resumeAt;
-              } catch {
-                // Metadata not ready yet
-              }
-            }
-          }, 350);
         })
         .catch(() => {});
     };
+
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
+
+  // Watchdog + Wake Lock so background audio never silently freezes mid-track
+  useEffect(() => {
+    if (!isPlaying) return;
+    let wakeSentinel: { release?: () => Promise<void> } | null = null;
+    const navWithWake = navigator as Navigator & {
+      wakeLock?: { request?: (type: 'screen') => Promise<{ release?: () => Promise<void> }> };
+    };
+    if (navWithWake.wakeLock?.request) {
+      void navWithWake.wakeLock
+        .request('screen')
+        .then((sentinel) => {
+          wakeSentinel = sentinel;
+        })
+        .catch(() => {});
+    }
+
+    const watchdog = window.setInterval(() => {
+      const activeTrack = activeRoomRef.current
+        ? activeRoomRef.current.playback.currentTrack
+        : soloTrackRef.current;
+      const audio = audioRef.current;
+      if (
+        audio &&
+        getActiveAudioEngine(activeTrack) === 'html-audio' &&
+        isPlayingRef.current &&
+        audio.paused &&
+        !audio.ended &&
+        !audio.seeking &&
+        Boolean(audio.currentSrc) &&
+        audio.readyState >= 2 &&
+        Date.now() >= suppressAudioPauseUntilRef.current
+      ) {
+        eqEngineRef.current?.resume();
+        void audio.play().catch(() => {});
+      }
+    }, 3000);
+
+    return () => {
+      window.clearInterval(watchdog);
+      void wakeSentinel?.release?.().catch(() => {});
+    };
+  }, [isPlaying]);
 
   // Android / OS Media Session controls (browser & PWA lock-screen, notification shade, Bluetooth headsets)
   useEffect(() => {
@@ -2041,7 +2404,11 @@ export default function App() {
   const overlayHistoryPushedRef = useRef(false);
   const suppressNextPopRef = useRef(false);
   const hasOpenOverlay =
-    nowPlayingOpen || mobileRightOpen || showCreateRoomModal || showProfileModal;
+    Boolean(selectedArtistName) ||
+    nowPlayingOpen ||
+    mobileRightOpen ||
+    showCreateRoomModal ||
+    showProfileModal;
 
   useEffect(() => {
     if (hasOpenOverlay && !overlayHistoryPushedRef.current) {
@@ -2062,7 +2429,9 @@ export default function App() {
       }
       if (!hasOpenOverlay) return;
       overlayHistoryPushedRef.current = false;
-      if (showCreateRoomModal) {
+      if (selectedArtistName) {
+        setSelectedArtistName(null);
+      } else if (showCreateRoomModal) {
         setShowCreateRoomModal(false);
       } else if (showProfileModal) {
         setShowProfileModal(false);
@@ -2074,7 +2443,14 @@ export default function App() {
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
-  }, [hasOpenOverlay, mobileRightOpen, nowPlayingOpen, showCreateRoomModal, showProfileModal]);
+  }, [
+    hasOpenOverlay,
+    mobileRightOpen,
+    nowPlayingOpen,
+    selectedArtistName,
+    showCreateRoomModal,
+    showProfileModal,
+  ]);
 
   // Likes & Downloads
   const handleToggleLike = useCallback(
@@ -2457,6 +2833,46 @@ export default function App() {
     }
     showToast(`Playing ${picks.length} Quick Picks`);
   }, [activeRoom, canControl, quickPickTracks, sendWs, showToast]);
+
+  const handleSelectArtist = useCallback((artistName: string) => {
+    const cleaned = artistName.trim();
+    if (!cleaned) return;
+    setSelectedArtistName(cleaned);
+  }, []);
+
+  const handlePlayArtistTracks = useCallback(
+    (tracks: Track[], shuffled = false) => {
+      if (tracks.length === 0) return;
+      const pool = [...tracks];
+      if (shuffled) {
+        for (let i = pool.length - 1; i > 0; i -= 1) {
+          const j = Math.floor(Math.random() * (i + 1));
+          [pool[i], pool[j]] = [pool[j], pool[i]];
+        }
+        setShuffle(true);
+        saveShuffle(true);
+      }
+      const [first, ...rest] = pool;
+      if (activeRoom) {
+        if (!canControl) {
+          pool.slice(0, 15).forEach((t) => sendWs({ type: 'queue:add', track: t }));
+          showToast(`Queued ${pool.length} artist songs`);
+          return;
+        }
+        sendWs({ type: 'playback:load', track: first, autoPlay: true });
+        rest.slice(0, 15).forEach((t) => sendWs({ type: 'queue:add', track: t }));
+      } else {
+        autoQueuedIdsRef.current.clear();
+        setSoloQueue(rest.slice(0, 20));
+        setSoloTrack(first);
+        setSoloPlaying(true);
+      }
+      showToast(
+        shuffled ? `Shuffling ${first.artist}` : `Playing top songs by ${first.artist}`
+      );
+    },
+    [activeRoom, canControl, sendWs, showToast]
+  );
   const activeClassificationMode = useMemo<TrackClassificationMode>(
     () => (topTrackSort === 'auto' ? getDefaultClassificationMode(trendingTracks) : topTrackSort),
     [topTrackSort, trendingTracks]
@@ -2702,6 +3118,7 @@ export default function App() {
                             onToggleLike={handleToggleLike}
                             onAddToQueue={handleAddToQueue}
                             onDownload={handleDownload}
+                            onSelectArtist={handleSelectArtist}
                           />
                         ))}
                       </div>
@@ -2766,6 +3183,7 @@ export default function App() {
                       onAddToQueue={handleAddToQueue}
                       onDownload={handleDownload}
                       onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
+                      onSelectArtist={handleSelectArtist}
                     />
                   </div>
                 </section>
@@ -2784,272 +3202,29 @@ export default function App() {
 
           {/* SEARCH VIEW */}
           {view === 'search' && (
-            <div className="animate-view-in mx-auto flex w-full max-w-5xl flex-col gap-7 px-4 py-8 sm:px-6 lg:px-8">
-              <div className="flex flex-col gap-5 border-b border-line pb-6">
-                <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-                  <div>
-                    <h1 className="font-display text-3xl font-bold tracking-tight text-ink sm:text-4xl">
-                      Search Music
-                    </h1>
-                    <p className="mt-1.5 text-sm text-ink-muted">
-                      Search Bollywood, Punjabi, Tamil, Telugu, Pop, Lo-Fi, or any song from YouTube Music in high quality.
-                    </p>
-                  </div>
-
-                  {/* Interactive Source Segmented Control */}
-                  <div className="flex flex-nowrap items-center gap-1 overflow-x-auto rounded-lg bg-surface p-1 self-start sm:self-auto shrink-0 no-scrollbar max-w-full">
-                    {(
-                      [
-                        { id: 'youtube', label: 'YT Music' },
-                        { id: 'all', label: 'All' },
-                        { id: 'jiosaavn', label: 'HD 320kbps' },
-                        { id: 'audius', label: 'Audius' },
-                        { id: 'itunes', label: 'Previews' },
-                      ] as const
-                    ).map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSearchSource(opt.id)}
-                        className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                          searchSource === opt.id
-                            ? 'bg-panel text-ink shadow-xs'
-                            : 'text-ink-muted hover:text-ink'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Prominent inline search input with Search History popup */}
-                <div ref={searchContainerRef} className="relative max-w-2xl">
-                  <form
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!searchQuery.trim()) return;
-                      commitSearchHistory(searchQuery, searchSource);
-                      setSearchInputFocused(false);
-                    }}
-                    className="relative flex items-center"
-                  >
-                    <Search
-                      size={18}
-                      className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-ink-subtle"
-                    />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onFocus={() => setSearchInputFocused(true)}
-                      onChange={(e) => {
-                        setSearchQuery(e.target.value);
-                        setSearchInputFocused(true);
-                      }}
-                      placeholder="Search YouTube Music, Bollywood, Punjabi, or any song…"
-                      aria-label="Search music"
-                      autoFocus
-                      className="h-12 w-full rounded-xl border border-line bg-panel pr-24 pl-11 text-sm text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
-                    />
-                    <div className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1">
-                      {searchQuery && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSearchQuery('');
-                            setSearchInputFocused(true);
-                          }}
-                          aria-label="Clear search"
-                          className="rounded-md p-1.5 text-ink-subtle hover:bg-surface hover:text-ink"
-                        >
-                          <X size={15} />
-                        </button>
-                      )}
-                      <button
-                        type="submit"
-                        disabled={!searchQuery.trim()}
-                        className="rounded-lg bg-accent px-3 py-1.5 text-xs font-bold text-white transition-all hover:bg-accent-hover active:scale-95 disabled:opacity-40"
-                      >
-                        Search
-                      </button>
-                    </div>
-                  </form>
-
-                  {/* Animated Search History Popup */}
-                  {searchInputFocused && filteredSearchHistory.length > 0 && (
-                    <div
-                      role="region"
-                      aria-label="Search history suggestions"
-                      className="animate-popup-in absolute right-0 left-0 top-[calc(100%+8px)] z-30 overflow-hidden rounded-2xl border border-line bg-panel/96 shadow-2xl backdrop-blur-xl"
-                    >
-                      <div className="flex items-center justify-between border-b border-line px-3.5 py-2">
-                        <span className="text-[11px] font-bold text-ink-muted">Recent searches</span>
-                        <button
-                          type="button"
-                          onClick={handleClearSearchHistory}
-                          className="text-[11px] font-bold text-accent hover:underline"
-                        >
-                          Clear all
-                        </button>
-                      </div>
-                      <ul className="divide-y divide-line/60">
-                        {filteredSearchHistory.map((entry) => {
-                          const sourceLabel =
-                            entry.source === 'youtube'
-                              ? 'YT Music'
-                              : entry.source === 'jiosaavn'
-                                ? 'HD 320kbps'
-                                : entry.source === 'audius'
-                                  ? 'Audius'
-                                  : entry.source === 'itunes'
-                                    ? 'Previews'
-                                    : 'All';
-                          return (
-                            <li key={entry.query} className="flex items-center gap-1 pr-2 hover:bg-surface/65">
-                              <button
-                                type="button"
-                                onClick={() => handleSelectSearchHistory(entry)}
-                                className="flex min-w-0 flex-1 items-center gap-2.5 px-3.5 py-2.5 text-left"
-                              >
-                                <Clock size={14} className="shrink-0 text-ink-subtle" />
-                                <span className="truncate text-xs font-semibold text-ink">{entry.query}</span>
-                                <span className="ml-auto shrink-0 text-[11px] text-ink-subtle">{sourceLabel}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveSearchHistory(entry.query)}
-                                aria-label={`Remove ${entry.query} from search history`}
-                                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-subtle hover:bg-surface hover:text-ink"
-                              >
-                                <X size={13} />
-                              </button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {!searchQuery.trim() ? (
-                <div className="space-y-6">
-                  {searchHistory.length > 0 && (
-                    <div className="space-y-2.5">
-                      <div className="flex items-center justify-between">
-                        <p className="text-xs font-bold text-ink-muted">Recent searches</p>
-                        <button
-                          type="button"
-                          onClick={handleClearSearchHistory}
-                          className="text-xs font-bold text-accent hover:underline"
-                        >
-                          Clear all
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        {searchHistory.map((entry) => (
-                          <div
-                            key={entry.query}
-                            className="inline-flex items-center overflow-hidden rounded-lg border border-line bg-panel text-xs font-medium text-ink transition-colors hover:border-accent/60"
-                          >
-                            <button
-                              type="button"
-                              onClick={() => handleSelectSearchHistory(entry)}
-                              className="flex items-center gap-1.5 px-3 py-1.5 hover:text-accent"
-                            >
-                              <Clock size={12} className="text-ink-subtle" />
-                              <span>{entry.query}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveSearchHistory(entry.query)}
-                              aria-label={`Remove ${entry.query}`}
-                              className="border-l border-line px-2 py-1.5 text-ink-subtle hover:bg-surface hover:text-ink"
-                            >
-                              <X size={12} />
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="space-y-3">
-                    <p className="text-xs font-medium text-ink-muted">Trending Indian artists & moods</p>
-                    <div className="flex flex-wrap gap-2">
-                      {[
-                        'Arijit Singh',
-                        'Internet Hits',
-                        'Viral Reels 2026',
-                        'Punjabi Hits',
-                        'Diljit Dosanjh',
-                        'Hindi Lo-Fi',
-                        'A.R. Rahman',
-                        'Desi Hip Hop',
-                        '90s Bollywood',
-                        'Tamil Hits',
-                        'Telugu Hits',
-                        'Sufi Nights',
-                      ].map(
-                        (term) => (
-                          <button
-                            key={term}
-                            type="button"
-                            onClick={() => {
-                              setSearchQuery(term);
-                              commitSearchHistory(term, searchSource);
-                              setSearchInputFocused(false);
-                            }}
-                            className="rounded-lg border border-line bg-panel px-4 py-2 text-xs font-medium text-ink transition-colors hover:border-accent hover:text-accent"
-                          >
-                            {term}
-                          </button>
-                        )
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ) : loadingSearch ? (
-                <div className="space-y-2">
-                  {[0, 1, 2, 3, 4, 5].map((i) => (
-                    <div key={i} className="h-14 animate-pulse rounded-md bg-surface" />
-                  ))}
-                </div>
-              ) : searchError ? (
-                <p className="py-10 text-center text-sm font-medium text-red-600 dark:text-red-400">{searchError}</p>
-              ) : searchResults.length === 0 ? (
-                <div className="py-16 text-center">
-                  <p className="text-sm font-medium text-ink">
-                    No songs found for “{searchQuery.trim()}”
-                  </p>
-                  <p className="mt-1 text-xs text-ink-muted">
-                    Try a broader artist name or switch the source filter above.
-                  </p>
-                </div>
-              ) : (
-                <div className="divide-y divide-line pb-6">
-                  {searchResults.map((track) => (
-                    <TrackRow
-                      key={track.id}
-                      track={track}
-                      isCurrent={currentTrack?.id === track.id}
-                      isPlaying={isPlaying}
-                      isLiked={likedIds.has(track.id)}
-                      inRoom={Boolean(activeRoom)}
-                      isLaunching={launchingTrackId === track.id}
-                      onPlay={(selectedTrack) => {
-                        commitSearchHistory(searchQuery, searchSource);
-                        handlePlayTrack(selectedTrack);
-                      }}
-                      onToggleLike={handleToggleLike}
-                      onAddToQueue={handleAddToQueue}
-                      onDownload={handleDownload}
-                      onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
-                    />
-                  ))}
-                </div>
-              )}
-            </div>
+            <SearchView
+              searchQuery={searchQuery}
+              searchHistory={searchHistory}
+              searchResults={searchResults}
+              loadingSearch={loadingSearch}
+              searchError={searchError}
+              currentTrackId={currentTrack?.id ?? null}
+              isPlaying={isPlaying}
+              likedIds={likedIds}
+              inRoom={Boolean(activeRoom)}
+              launchingTrackId={launchingTrackId}
+              onChangeQuery={setSearchQuery}
+              onCommitSearch={commitSearchHistory}
+              onSelectHistory={handleSelectSearchHistory}
+              onRemoveHistory={handleRemoveSearchHistory}
+              onClearHistory={handleClearSearchHistory}
+              onPlayTrack={handlePlayTrack}
+              onToggleLike={handleToggleLike}
+              onAddToQueue={handleAddToQueue}
+              onDownload={handleDownload}
+              onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
+              onSelectArtist={handleSelectArtist}
+            />
           )}
 
           {/* ROOMS DIRECTORY */}
@@ -3215,10 +3390,11 @@ export default function App() {
                       className="max-w-xs rounded-lg border border-line bg-panel px-3.5 py-2 text-xs text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
                     />
                     <div className="divide-y divide-line pb-6">
-                      {filteredLiked.map((track) => (
+                      {filteredLiked.map((track, index) => (
                         <TrackRow
                           key={track.id}
                           track={track}
+                          staggerIndex={index}
                           isCurrent={currentTrack?.id === track.id}
                           isPlaying={isPlaying}
                           isLiked={true}
@@ -3229,6 +3405,7 @@ export default function App() {
                           onAddToQueue={handleAddToQueue}
                           onDownload={handleDownload}
                           onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
+                          onSelectArtist={handleSelectArtist}
                         />
                       ))}
                     </div>
@@ -3309,6 +3486,7 @@ export default function App() {
                 showToast('Cleared listening history');
               }}
               onExplore={() => setView('discover')}
+              onSelectArtist={handleSelectArtist}
             />
           )}
 
@@ -3326,6 +3504,8 @@ export default function App() {
               onChangeEqualizer={setEqualizer}
               audioQuality={audioQuality}
               onChangeAudioQuality={handleChangeAudioQuality}
+              searchSource={searchSource}
+              onChangeSearchSource={handleChangeSearchSource}
               autoplay={autoplay}
               onToggleAutoplay={handleToggleAutoplay}
               sleepTimerMinutes={sleepTimer.durationMinutes}
@@ -3546,6 +3726,28 @@ export default function App() {
               setRightPanelOpen(true);
             }
           }}
+          onSelectArtist={handleSelectArtist}
+        />
+      )}
+
+      {/* Singer / Artist Profile Modal */}
+      {selectedArtistName && (
+        <ArtistProfileModal
+          artistName={selectedArtistName}
+          seedTracks={autoQueueCandidates}
+          currentTrackId={currentTrack?.id ?? null}
+          isPlaying={isPlaying}
+          likedIds={likedIds}
+          inRoom={Boolean(activeRoom)}
+          launchingTrackId={launchingTrackId}
+          onSelectArtist={handleSelectArtist}
+          onPlayTrack={handlePlayTrack}
+          onPlayAll={handlePlayArtistTracks}
+          onToggleLike={handleToggleLike}
+          onAddToQueue={handleAddToQueue}
+          onDownload={handleDownload}
+          onShareToChat={activeRoom ? handleShareTrackToChat : undefined}
+          onClose={() => setSelectedArtistName(null)}
         />
       )}
 

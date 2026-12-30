@@ -16,6 +16,7 @@ interface TopTracksShelfProps {
   onAddToQueue: (track: Track) => void;
   onDownload: (track: Track) => void;
   onShareToChat?: (track: Track) => void;
+  onSelectArtist?: (artistName: string) => void;
 }
 
 const ROWS_PER_COLUMN = 5;
@@ -32,6 +33,7 @@ const GenreHorizontalLane = memo(function GenreHorizontalLane({
   onAddToQueue,
   onDownload,
   onShareToChat,
+  onSelectArtist,
 }: {
   group: TrackGroup;
   currentTrackId?: string | null;
@@ -44,6 +46,7 @@ const GenreHorizontalLane = memo(function GenreHorizontalLane({
   onAddToQueue: (track: Track) => void;
   onDownload: (track: Track) => void;
   onShareToChat?: (track: Track) => void;
+  onSelectArtist?: (artistName: string) => void;
 }) {
   const columns = chunkTracksIntoColumns(group.tracks, ROWS_PER_COLUMN);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -118,7 +121,8 @@ const GenreHorizontalLane = memo(function GenreHorizontalLane({
           <div
             key={`${group.id}-col-${colIdx}`}
             data-top-tracks-col={colIdx}
-            className="w-[87%] shrink-0 snap-start divide-y divide-line overflow-visible rounded-2xl border border-line bg-panel/72 shadow-[0_12px_30px_-14px_rgba(15,23,42,0.14)] ring-1 ring-white/50 sm:w-[360px] lg:w-[388px] dark:bg-panel/65 dark:ring-white/6 dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)]"
+            style={{ ['--stagger-index' as string]: Math.min(colIdx, 5) }}
+            className="animate-card-in w-[87%] shrink-0 snap-start divide-y divide-line overflow-visible rounded-2xl border border-line bg-panel/72 shadow-[0_12px_30px_-14px_rgba(15,23,42,0.14)] ring-1 ring-white/50 sm:w-[360px] lg:w-[388px] dark:bg-panel/65 dark:ring-white/6 dark:shadow-[0_14px_34px_-12px_rgba(0,0,0,0.45)]"
           >
             {columnTracks.map((track, rowIdx) => (
               <TrackRow
@@ -136,6 +140,7 @@ const GenreHorizontalLane = memo(function GenreHorizontalLane({
                 onAddToQueue={onAddToQueue}
                 onDownload={onDownload}
                 onShareToChat={onShareToChat}
+                onSelectArtist={onSelectArtist}
               />
             ))}
           </div>
@@ -157,6 +162,7 @@ export const TopTracksShelf = memo(function TopTracksShelf({
   onAddToQueue,
   onDownload,
   onShareToChat,
+  onSelectArtist,
 }: TopTracksShelfProps) {
   return (
     <div className="flex flex-col gap-5">
@@ -174,6 +180,7 @@ export const TopTracksShelf = memo(function TopTracksShelf({
           onAddToQueue={onAddToQueue}
           onDownload={onDownload}
           onShareToChat={onShareToChat}
+          onSelectArtist={onSelectArtist}
         />
       ))}
     </div>

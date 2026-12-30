@@ -22,6 +22,25 @@ import {
   parseYouTubeMusicSongs,
   type AudioQualityMode,
 } from './youtube.ts';
+import {
+  buildArtistProfileFallback,
+  getPrimaryArtistName,
+  normalizeArtistProfileData,
+  type ArtistProfileData,
+} from './artistProfile.ts';
+import {
+  createQueryTicketCode,
+  loadLocalUserQueries,
+  mergeUserQueries,
+  saveLocalUserQueries,
+  validateUserQueryInput,
+  type UserQueryCategory,
+  type UserQueryRecord,
+} from './userQueries.ts';
+import {
+  buildFallbackSearchQueries,
+  pickBestFallbackTrack,
+} from './trackFallback.ts';
 
 const JIOSAAVN_API_BASE = 'https://saavn.sumit.co/api';
 const AUDIUS_API_BASE = 'https://api.audius.co/v1';
@@ -76,6 +95,12 @@ export function cacheDirectTrackStreams(trackId: string, urls: { hd: string; aut
   }
 }
 
+export function invalidateCachedTrackStream(trackId: string): void {
+  if (trackId) {
+    directStreamCache.delete(trackId);
+  }
+}
+
 async function tryBackendJson<T>(path: string, signal?: AbortSignal): Promise<T | null> {
   if (isBackendCatalogFallbackActive()) {
     return null;
@@ -87,8 +112,13 @@ async function tryBackendJson<T>(path: string, signal?: AbortSignal): Promise<T 
       cache: 'no-store',
     });
     const contentType = res.headers.get('content-type') || '';
-    if (!res.ok || !contentType.toLowerCase().includes('application/json')) {
+    const isJson = contentType.toLowerCase().includes('application/json');
+    if (!isJson) {
       backendUnavailable = true;
+      return null;
+    }
+    if (!res.ok) {
+      // Backend responded with JSON error (e.g. upstream 502); backend itself is still reachable.
       return null;
     }
     return (await res.json()) as T;
@@ -431,13 +461,15 @@ export async function searchTracksSmart(params: {
   source: 'jiosaavn' | 'all' | 'audius' | 'youtube' | 'itunes';
   limit?: number;
   signal?: AbortSignal;
+  optional?: boolean;
 }): Promise<Track[]> {
-  const { query, source, limit = 28, signal } = params;
+  const { query, source, limit = 28, signal, optional = false } = params;
   const trimmed = query.trim();
   if (!trimmed) return [];
 
+  const optionalQs = optional ? '&optional=1' : '';
   const backendData = await tryBackendJson<{ tracks?: Track[] }>(
-    `/api/tracks/search?q=${encodeURIComponent(trimmed)}&source=${encodeURIComponent(source)}&limit=${limit}`,
+    `/api/tracks/search?q=${encodeURIComponent(trimmed)}&source=${encodeURIComponent(source)}&limit=${limit}${optionalQs}`,
     signal
   );
   if (backendData && Array.isArray(backendData.tracks)) {
@@ -602,6 +634,79 @@ export async function resolvePlayableAudioUrl(
   return apiUrl(rawSrc);
 }
 
+function withFastTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const timer = globalThis.setTimeout(() => resolve(fallback), ms);
+    promise
+      .then((val) => {
+        globalThis.clearTimeout(timer);
+        resolve(val);
+      })
+      .catch(() => {
+        globalThis.clearTimeout(timer);
+        resolve(fallback);
+      });
+  });
+}
+
+/**
+ * Resolves a verified playable HTML-audio track (JioSaavn 320kbps -> Audius -> iTunes)
+ * when a YouTube track is embed-restricted or fails to stream.
+ */
+export async function resolveMultiSourceFallbackTrack(
+  track: Track,
+  signal?: AbortSignal
+): Promise<Track | null> {
+  const queries = buildFallbackSearchQueries(track);
+  if (queries.length === 0) return null;
+
+  const primaryQuery = queries[0];
+  const [saavnTracks, itunesTracks] = await Promise.all([
+    withFastTimeout(
+      searchTracksSmart({ query: primaryQuery, source: 'jiosaavn', limit: 6, signal, optional: true }),
+      3_000,
+      []
+    ),
+    withFastTimeout(
+      searchTracksSmart({ query: primaryQuery, source: 'itunes', limit: 5, signal, optional: true }),
+      3_000,
+      []
+    ),
+  ]);
+
+  let match = pickBestFallbackTrack(track, [...saavnTracks, ...itunesTracks]);
+  if (!match) {
+    const audiusTracks = await withFastTimeout(
+      searchTracksSmart({ query: primaryQuery, source: 'audius', limit: 5, signal, optional: true }),
+      1_800,
+      []
+    );
+    match = pickBestFallbackTrack(track, audiusTracks);
+  }
+
+  if (!match && queries[1]) {
+    const [saavn2, itunes2] = await Promise.all([
+      withFastTimeout(
+        searchTracksSmart({ query: queries[1], source: 'jiosaavn', limit: 6, signal, optional: true }),
+        3_000,
+        []
+      ),
+      withFastTimeout(
+        searchTracksSmart({ query: queries[1], source: 'itunes', limit: 5, signal, optional: true }),
+        3_000,
+        []
+      ),
+    ]);
+    match = pickBestFallbackTrack(track, [...saavn2, ...itunes2]);
+  }
+
+  if (!match) return null;
+  return {
+    ...match,
+    artworkUrl: track.artworkUrl || match.artworkUrl,
+  };
+}
+
 export async function resolveDownloadAudioUrl(
   track: Track,
   audioQuality: AudioQualityMode
@@ -610,4 +715,214 @@ export async function resolveDownloadAudioUrl(
     return apiUrl(track.downloadUrl);
   }
   return resolvePlayableAudioUrl(track, audioQuality);
+}
+
+const artistProfileClientCache = new Map<string, { profile: ArtistProfileData; expiresAt: number }>();
+
+export async function fetchArtistProfileSmart(params: {
+  artistName: string;
+  seedTracks?: Track[];
+  signal?: AbortSignal;
+}): Promise<ArtistProfileData> {
+  const { artistName, seedTracks = [], signal } = params;
+  const cleanName = getPrimaryArtistName(artistName);
+  const cacheKey = cleanName.toLowerCase();
+  const cached = artistProfileClientCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.profile;
+  }
+
+  const backendData = await tryBackendJson<{ profile?: ArtistProfileData }>(
+    `/api/artists/profile?name=${encodeURIComponent(cleanName)}`,
+    signal
+  );
+  if (backendData?.profile && backendData.profile.name) {
+    const normalized = normalizeArtistProfileData({
+      ...backendData.profile,
+      topTracks: dedupeTracks([...(backendData.profile.topTracks || []), ...buildArtistProfileFallback(cleanName, seedTracks).topTracks]),
+    });
+    artistProfileClientCache.set(cacheKey, {
+      profile: normalized,
+      expiresAt: Date.now() + 10 * 60_000,
+    });
+    return normalized;
+  }
+
+  // Standalone Capacitor APK / offline fallback via JioSaavn + Wikipedia
+  const [saavnArtistRes, saavnSongsRes, wikiRes] = await Promise.allSettled([
+    externalJsonRequest<{
+      data?: { results?: Array<{ id?: string; name?: string; image?: Array<{ quality?: string; url?: string }> }> };
+    }>(`${JIOSAAVN_API_BASE}/search/artists?query=${encodeURIComponent(cleanName)}&limit=5`, { signal }),
+    searchDirectJioSaavn(cleanName, 16, 'All Genres', signal),
+    externalJsonRequest<{
+      type?: string;
+      extract?: string;
+      thumbnail?: { source?: string };
+      originalimage?: { source?: string };
+    }>(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(cleanName.replace(/\s+/g, '_'))}`, {
+      signal,
+      timeoutMs: 4_000,
+    }),
+  ]);
+
+  let artworkUrl = '';
+  let artistId = '';
+  let matchedName = cleanName;
+  if (saavnArtistRes.status === 'fulfilled' && saavnArtistRes.value?.data?.results?.length) {
+    const list = saavnArtistRes.value.data.results;
+    const exact =
+      list.find((a) => (a.name || '').trim().toLowerCase() === cacheKey) || list[0];
+    if (exact?.id) {
+      artistId = exact.id;
+      matchedName = exact.name?.trim() || cleanName;
+      artworkUrl =
+        exact.image?.find((i) => i.quality === '500x500')?.url ||
+        exact.image?.[exact.image.length - 1]?.url ||
+        '';
+    }
+  }
+
+  const localFallback = buildArtistProfileFallback(matchedName, seedTracks);
+  const directTracks = saavnSongsRes.status === 'fulfilled' ? saavnSongsRes.value : [];
+  const wiki = wikiRes.status === 'fulfilled' ? wikiRes.value : null;
+  const wikiThumb =
+    wiki?.type !== 'disambiguation'
+      ? wiki?.originalimage?.source || wiki?.thumbnail?.source || ''
+      : '';
+
+  const detailSongs: Track[] = [];
+  let detailBio = '';
+  let detailFollowers: number | undefined;
+
+  if (artistId) {
+    const detailJson = await externalJsonRequest<{
+      data?: {
+        followerCount?: number | string;
+        fanCount?: number | string;
+        bio?: Array<{ text?: string }> | string;
+        topSongs?: SaavnSongRaw[];
+      };
+    }>(`${JIOSAAVN_API_BASE}/artists/${encodeURIComponent(artistId)}?songCount=15&albumCount=6`, {
+      signal,
+    });
+    const d = detailJson?.data;
+    if (d) {
+      const f = Number(d.followerCount || d.fanCount);
+      if (Number.isFinite(f) && f > 0) detailFollowers = f;
+      detailBio =
+        typeof d.bio === 'string'
+          ? d.bio
+          : Array.isArray(d.bio)
+            ? d.bio.map((x) => x.text || '').filter(Boolean).join(' ')
+            : '';
+      for (const s of d.topSongs || []) {
+        const mapped = mapSaavnSongToTrack(s, 'Music', DEFAULT_FALLBACK_COVER);
+        if (!mapped) continue;
+        directStreamCache.set(mapped.track.id, mapped.urls);
+        detailSongs.push(mapped.track);
+      }
+    }
+  }
+
+  const profile = normalizeArtistProfileData({
+    name: matchedName,
+    verified: true,
+    artworkUrl: artworkUrl || wikiThumb || detailSongs[0]?.artworkUrl || localFallback.artworkUrl,
+    bannerUrl: wikiThumb || artworkUrl || detailSongs[0]?.artworkUrl || localFallback.artworkUrl,
+    followerCount: detailFollowers,
+    bio: detailBio || (wiki?.type !== 'disambiguation' ? wiki?.extract : '') || localFallback.bio,
+    topTracks: dedupeTracks([...detailSongs, ...directTracks, ...localFallback.topTracks]),
+  });
+
+  artistProfileClientCache.set(cacheKey, {
+    profile,
+    expiresAt: Date.now() + 10 * 60_000,
+  });
+  return profile;
+}
+
+export async function fetchUserQueriesSmart(): Promise<UserQueryRecord[]> {
+  const local = loadLocalUserQueries();
+  if (isBackendCatalogFallbackActive()) {
+    return local;
+  }
+  try {
+    const res = await fetch(apiUrl('/api/queries'), { cache: 'no-store' });
+    const ctype = res.headers.get('content-type') || '';
+    if (!res.ok || !ctype.toLowerCase().includes('application/json')) {
+      return local;
+    }
+    const data = (await res.json()) as { queries?: UserQueryRecord[] };
+    const merged = mergeUserQueries(local, Array.isArray(data?.queries) ? data.queries : []);
+    saveLocalUserQueries(merged);
+    return merged;
+  } catch {
+    return local;
+  }
+}
+
+export async function submitUserQuerySmart(params: {
+  category: UserQueryCategory;
+  subject?: string;
+  message: string;
+  contact?: string;
+  senderName: string;
+}): Promise<UserQueryRecord> {
+  const validated = validateUserQueryInput(params);
+  if (!validated.ok) {
+    throw new Error(validated.error);
+  }
+
+  const localRecord: UserQueryRecord = {
+    id:
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `qry-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    ticketCode: createQueryTicketCode(),
+    category: validated.category,
+    subject: validated.subject,
+    message: validated.message,
+    contact: validated.contact,
+    senderName: params.senderName.trim() || 'Listener',
+    createdAt: Date.now(),
+    status: 'submitted',
+  };
+
+  if (!isBackendCatalogFallbackActive()) {
+    try {
+      const controller = new AbortController();
+      const timer = globalThis.setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(apiUrl('/api/queries'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            category: validated.category,
+            subject: validated.subject,
+            message: validated.message,
+            contact: validated.contact,
+            senderName: localRecord.senderName,
+          }),
+          signal: controller.signal,
+        });
+        const ctype = res.headers.get('content-type') || '';
+        if (res.ok && ctype.toLowerCase().includes('application/json')) {
+          const data = (await res.json()) as { query?: UserQueryRecord };
+          if (data?.query?.id) {
+            const nextList = mergeUserQueries(loadLocalUserQueries(), [data.query]);
+            saveLocalUserQueries(nextList);
+            return data.query;
+          }
+        }
+      } finally {
+        globalThis.clearTimeout(timer);
+      }
+    } catch {
+      // Fall through cleanly to local persistence so queries never fail to submit
+    }
+  }
+
+  const nextList = mergeUserQueries([localRecord], loadLocalUserQueries());
+  saveLocalUserQueries(nextList);
+  return localRecord;
 }

@@ -36,12 +36,12 @@ export const SETTINGS_DECKS: readonly SettingsDeckMeta[] = [
   {
     id: 'playback',
     title: 'Playback & Data',
-    subtitle: 'Audio quality, sleep timer & local library',
+    subtitle: 'Search source, audio quality, sleep timer & data',
   },
   {
     id: 'account',
-    title: 'Profile & Updates',
-    subtitle: 'Listener profile, app updates & support',
+    title: 'Profile, Queries & Updates',
+    subtitle: 'Profile, ask/complaint box & app updates',
   },
 ] as const;
 

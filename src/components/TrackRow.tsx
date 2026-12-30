@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   Download,
   ExternalLink,
@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   Share2,
+  User,
 } from 'lucide-react';
 import type { Track } from '../types/music';
 import { formatDuration } from '../lib/format';
@@ -25,11 +26,13 @@ interface TrackRowProps {
   compactColumn?: boolean;
   menuDirection?: 'down' | 'up';
   isLaunching?: boolean;
+  staggerIndex?: number;
   onPlay: (track: Track) => void;
   onToggleLike: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
   onDownload: (track: Track) => void;
   onShareToChat?: (track: Track) => void;
+  onSelectArtist?: (artistName: string) => void;
 }
 
 export const TrackRow = memo(function TrackRow({
@@ -41,11 +44,13 @@ export const TrackRow = memo(function TrackRow({
   compactColumn = false,
   menuDirection = 'down',
   isLaunching = false,
+  staggerIndex,
   onPlay,
   onToggleLike,
   onAddToQueue,
   onDownload,
   onShareToChat,
+  onSelectArtist,
 }: TrackRowProps) {
   const activePlaying = isCurrent && isPlaying;
   const [menuOpen, setMenuOpen] = useState(false);
@@ -75,7 +80,14 @@ export const TrackRow = memo(function TrackRow({
 
   return (
     <div
+      style={
+        typeof staggerIndex === 'number'
+          ? ({ '--stagger-index': Math.min(staggerIndex, 10) } as CSSProperties)
+          : undefined
+      }
       className={`track-row-virtual group relative grid items-center transition-[background-color,transform] duration-150 active:scale-[0.985] ${
+        typeof staggerIndex === 'number' ? 'animate-row-in' : ''
+      } ${
         compactColumn
           ? 'grid-cols-[50px_minmax(0,1fr)_auto] gap-3 px-3 py-2'
           : 'grid-cols-[56px_minmax(0,1fr)_auto] gap-3.5 px-3 py-2.5 sm:grid-cols-[60px_minmax(0,1.5fr)_minmax(0,0.8fr)_56px_auto]'
@@ -118,27 +130,47 @@ export const TrackRow = memo(function TrackRow({
         </span>
       </button>
 
-      <button
-        type="button"
-        onClick={() => onPlay(track)}
-        className="flex min-w-0 flex-col items-start text-left focus-visible:outline-2 focus-visible:outline-accent"
-      >
-        <span
-          className={`w-full truncate font-bold tracking-tight transition-colors ${
-            compactColumn ? 'text-[13.5px] leading-snug' : 'text-[14.5px]'
-          } ${isCurrent ? 'text-accent' : 'text-ink'}`}
+      <div className="flex min-w-0 flex-col items-start text-left">
+        <button
+          type="button"
+          onClick={() => onPlay(track)}
+          className="w-full min-w-0 text-left focus-visible:outline-2 focus-visible:outline-accent"
         >
-          {track.title}
-        </span>
-        <span className="mt-0.5 w-full truncate text-xs font-medium text-ink-muted">
-          {track.artist}
-          {track.source === 'jiosaavn' || track.source === 'youtube'
-            ? ` · ${formatTrackQualityLabel(track)}`
-            : ''}
-          {compactColumn && track.duration > 0 ? ` · ${formatDuration(track.duration)}` : ''}
-          {track.isPreview ? ' · 30s preview' : ''}
-        </span>
-      </button>
+          <span
+            className={`block w-full truncate font-bold tracking-tight transition-colors ${
+              compactColumn ? 'text-[13.5px] leading-snug' : 'text-[14.5px]'
+            } ${isCurrent ? 'text-accent' : 'text-ink'}`}
+          >
+            {track.title}
+          </span>
+        </button>
+        <div className="mt-0.5 flex w-full min-w-0 items-center text-xs font-medium text-ink-muted">
+          {onSelectArtist ? (
+            <button
+              type="button"
+              onClick={() => onSelectArtist(track.artist)}
+              title={`Open ${track.artist} profile`}
+              className="min-w-0 truncate text-left transition-colors hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              {track.artist}
+            </button>
+          ) : (
+            <span className="min-w-0 truncate">{track.artist}</span>
+          )}
+          {(track.source === 'jiosaavn' ||
+            track.source === 'youtube' ||
+            (compactColumn && track.duration > 0) ||
+            track.isPreview) && (
+            <span className="shrink-0 whitespace-nowrap">
+              {track.source === 'jiosaavn' || track.source === 'youtube'
+                ? ` · ${formatTrackQualityLabel(track)}`
+                : ''}
+              {compactColumn && track.duration > 0 ? ` · ${formatDuration(track.duration)}` : ''}
+              {track.isPreview ? ' · 30s preview' : ''}
+            </span>
+          )}
+        </div>
+      </div>
 
       {!compactColumn && (
         <>
@@ -209,6 +241,21 @@ export const TrackRow = memo(function TrackRow({
               <Plus size={14} className="text-ink-muted" />
               <span>{inRoom ? 'Add to room queue' : 'Add to queue'}</span>
             </button>
+
+            {onSelectArtist && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  onSelectArtist(track.artist);
+                  setMenuOpen(false);
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs font-semibold text-ink transition-colors hover:bg-surface"
+              >
+                <User size={14} className="text-ink-muted" />
+                <span>Artist profile</span>
+              </button>
+            )}
 
             {inRoom && onShareToChat && (
               <button

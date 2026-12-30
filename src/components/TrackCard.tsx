@@ -21,6 +21,7 @@ interface TrackCardProps {
   onToggleLike: (track: Track) => void;
   onAddToQueue: (track: Track) => void;
   onDownload: (track: Track) => void;
+  onSelectArtist?: (artistName: string) => void;
 }
 
 export const TrackCard = memo(function TrackCard({
@@ -37,6 +38,7 @@ export const TrackCard = memo(function TrackCard({
   onToggleLike,
   onAddToQueue,
   onDownload,
+  onSelectArtist,
 }: TrackCardProps) {
   const activePlaying = isCurrent && isPlaying;
   const isMid = size === 'md';
@@ -80,21 +82,34 @@ export const TrackCard = memo(function TrackCard({
           </span>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onPlay(track)}
-          className="flex min-w-0 flex-1 flex-col items-start text-left focus-visible:outline-2 focus-visible:outline-accent"
-        >
-          <h3
-            className={`w-full truncate text-[13.5px] font-bold leading-tight tracking-tight transition-colors ${
-              isCurrent ? 'text-accent' : 'text-ink group-hover:text-accent'
-            }`}
+        <div className="flex min-w-0 flex-1 flex-col items-start text-left">
+          <button
+            type="button"
+            onClick={() => onPlay(track)}
+            className="w-full min-w-0 text-left focus-visible:outline-2 focus-visible:outline-accent"
           >
-            {track.title}
-          </h3>
-          <p className="mt-0.5 w-full truncate text-[11.5px] font-medium text-ink-muted">
-            {track.artist}
-          </p>
+            <h3
+              className={`w-full truncate text-[13.5px] font-bold leading-tight tracking-tight transition-colors ${
+                isCurrent ? 'text-accent' : 'text-ink group-hover:text-accent'
+              }`}
+            >
+              {track.title}
+            </h3>
+          </button>
+          {onSelectArtist ? (
+            <button
+              type="button"
+              onClick={() => onSelectArtist(track.artist)}
+              title={`Open ${track.artist} profile`}
+              className="mt-0.5 w-full truncate text-left text-[11.5px] font-medium text-ink-muted transition-colors hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+            >
+              {track.artist}
+            </button>
+          ) : (
+            <p className="mt-0.5 w-full truncate text-[11.5px] font-medium text-ink-muted">
+              {track.artist}
+            </p>
+          )}
           <p className="mt-0.5 flex items-center gap-1 text-[10px] font-semibold text-ink-subtle">
             <span className="font-mono-tabular">{formatDuration(track.duration)}</span>
             {(track.source === 'jiosaavn' || track.source === 'youtube') && (
@@ -104,7 +119,7 @@ export const TrackCard = memo(function TrackCard({
               </>
             )}
           </p>
-        </button>
+        </div>
 
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -274,21 +289,34 @@ export const TrackCard = memo(function TrackCard({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={() => onPlay(track)}
-        className="flex flex-col items-start gap-0.5 text-left focus-visible:outline-2 focus-visible:outline-accent"
-      >
-        <h3
-          className={`w-full truncate font-bold tracking-tight transition-colors ${
-            isMid ? 'text-[12.5px] sm:text-[13.5px]' : 'text-[12.5px] leading-snug sm:text-[15px]'
-          } ${isCurrent ? 'text-accent' : 'text-ink group-hover:text-accent'}`}
+      <div className="flex flex-col items-start gap-0.5 text-left">
+        <button
+          type="button"
+          onClick={() => onPlay(track)}
+          className="w-full min-w-0 text-left focus-visible:outline-2 focus-visible:outline-accent"
         >
-          {track.title}
-        </h3>
-        <p className="w-full truncate text-[11px] font-medium text-ink-muted sm:text-xs">
-          {track.artist}
-        </p>
+          <h3
+            className={`w-full truncate font-bold tracking-tight transition-colors ${
+              isMid ? 'text-[12.5px] sm:text-[13.5px]' : 'text-[12.5px] leading-snug sm:text-[15px]'
+            } ${isCurrent ? 'text-accent' : 'text-ink group-hover:text-accent'}`}
+          >
+            {track.title}
+          </h3>
+        </button>
+        {onSelectArtist ? (
+          <button
+            type="button"
+            onClick={() => onSelectArtist(track.artist)}
+            title={`Open ${track.artist} profile`}
+            className="w-full truncate text-left text-[11px] font-medium text-ink-muted transition-colors hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent sm:text-xs"
+          >
+            {track.artist}
+          </button>
+        ) : (
+          <p className="w-full truncate text-[11px] font-medium text-ink-muted sm:text-xs">
+            {track.artist}
+          </p>
+        )}
         {!hideMeta && (
           <p className="mt-0.5 flex items-center gap-1.5 text-[11px] font-semibold text-ink-subtle">
             {genreLabel && (
@@ -312,7 +340,7 @@ export const TrackCard = memo(function TrackCard({
             )}
           </p>
         )}
-      </button>
+      </div>
     </article>
   );
 });

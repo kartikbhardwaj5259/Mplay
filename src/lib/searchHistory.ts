@@ -7,7 +7,7 @@ export interface SearchHistoryEntry {
 }
 
 const SEARCH_HISTORY_STORAGE_KEY = 'soundroom_search_history_v1';
-const MAX_SEARCH_HISTORY = 12;
+export const MAX_SEARCH_HISTORY = 30;
 
 export function normalizeSearchQuery(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim().slice(0, 120);

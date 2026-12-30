@@ -10,10 +10,12 @@ import {
   ExternalLink,
   Layers,
   LayoutGrid,
+  MessageSquarePlus,
   Moon,
   Palette,
   RefreshCw,
   RotateCcw,
+  Send,
   Sliders,
   Sparkles,
   Sun,
@@ -56,6 +58,11 @@ import {
   type SettingsDeckId,
 } from '../lib/settingsDecks';
 import {
+  SEARCH_SOURCE_OPTIONS,
+  getSearchSourceLabel,
+  type SearchSource,
+} from '../lib/searchSource';
+import {
   APP_VERSION,
   SUPPORT_INSTAGRAM_LINE,
   SUPPORT_INSTAGRAM_URL,
@@ -64,8 +71,19 @@ import {
   saveUpdateRepo,
   type AppUpdateCheckResult,
 } from '../lib/version';
-import { isNativeCapacitorApp } from '../lib/mobileCatalog';
+import {
+  fetchUserQueriesSmart,
+  isNativeCapacitorApp,
+  submitUserQuerySmart,
+} from '../lib/mobileCatalog';
 import { openExternalAppUrl } from '../lib/nativeMediaControls';
+import {
+  USER_QUERY_CATEGORIES,
+  formatQueryTimestamp,
+  getQueryCategoryLabel,
+  type UserQueryCategory,
+  type UserQueryRecord,
+} from '../lib/userQueries';
 import { EqualizerPanel } from './EqualizerPanel';
 
 interface SettingsViewProps {
@@ -80,6 +98,8 @@ interface SettingsViewProps {
   onChangeEqualizer: (next: EqualizerSettings) => void;
   audioQuality: AudioQualityMode;
   onChangeAudioQuality: (mode: AudioQualityMode) => void;
+  searchSource: SearchSource;
+  onChangeSearchSource: (source: SearchSource) => void;
   autoplay: boolean;
   onToggleAutoplay: () => void;
   sleepTimerMinutes: SleepTimerMinutes | null;
@@ -128,6 +148,8 @@ export function SettingsView({
   onChangeEqualizer,
   audioQuality,
   onChangeAudioQuality,
+  searchSource,
+  onChangeSearchSource,
   autoplay,
   onToggleAutoplay,
   sleepTimerMinutes,
@@ -157,10 +179,29 @@ export function SettingsView({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateResult, setUpdateResult] = useState<AppUpdateCheckResult | null>(null);
 
+  const [queryCategory, setQueryCategory] = useState<UserQueryCategory>('question');
+  const [querySubject, setQuerySubject] = useState('');
+  const [queryMessage, setQueryMessage] = useState('');
+  const [queryContact, setQueryContact] = useState('');
+  const [submittingQuery, setSubmittingQuery] = useState(false);
+  const [queryError, setQueryError] = useState('');
+  const [querySuccess, setQuerySuccess] = useState<UserQueryRecord | null>(null);
+  const [submittedQueries, setSubmittedQueries] = useState<UserQueryRecord[]>([]);
+
   useEffect(() => {
     setName(profile.name);
     setColor(profile.color);
   }, [profile.name, profile.color]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchUserQueriesSmart().then((items) => {
+      if (!cancelled) setSubmittedQueries(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     if (!requestedDeck) return;
@@ -191,6 +232,33 @@ export function SettingsView({
     const result = await checkForAppUpdate(updateRepo, APP_VERSION);
     setUpdateResult(result);
     setCheckingUpdate(false);
+  };
+
+  const handleQuerySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setQueryError('');
+    setQuerySuccess(null);
+    setSubmittingQuery(true);
+    try {
+      const created = await submitUserQuerySmart({
+        category: queryCategory,
+        subject: querySubject,
+        message: queryMessage,
+        contact: queryContact,
+        senderName: profile.name,
+      });
+      setSubmittedQueries((prev) => [
+        created,
+        ...prev.filter((item) => item.id !== created.id),
+      ]);
+      setQuerySuccess(created);
+      setQuerySubject('');
+      setQueryMessage('');
+    } catch (err) {
+      setQueryError(err instanceof Error ? err.message : 'Unable to send your query right now.');
+    } finally {
+      setSubmittingQuery(false);
+    }
   };
 
   const isDefaultAppearance =
@@ -242,6 +310,7 @@ export function SettingsView({
         ? 'Smooth'
         : 'Lively';
     const qualityLabel = audioQuality === 'hd' ? '320kbps HD' : '160kbps';
+    const searchSourceLabel = getSearchSourceLabel(searchSource);
     const volLabel = isMuted ? 'Muted' : `${Math.round(volume * 100)}%`;
 
     return {
@@ -249,7 +318,7 @@ export function SettingsView({
       players: `${miniBgLabel} · ${expSizeLabel}`,
       equalizer: eqSummary,
       display: `Roboto ${fontWeightLabel} · ${motionLabel}`,
-      playback: `${qualityLabel} · ${volLabel}`,
+      playback: `${searchSourceLabel} · ${qualityLabel} · ${volLabel}`,
       account: `${profile.name} · v${APP_VERSION}`,
     };
   }, [
@@ -264,6 +333,7 @@ export function SettingsView({
     equalizer.preset,
     isMuted,
     profile.name,
+    searchSource,
     theme,
     volume,
   ]);
@@ -1210,6 +1280,39 @@ export function SettingsView({
                 </div>
               </div>
 
+              <div className="flex flex-col gap-3 border-t border-line pt-4">
+                <div>
+                  <p className="text-sm font-bold text-ink">Search Source</p>
+                  <p className="text-xs text-ink-muted">
+                    YT Music is the default and main catalog. Change search source here anytime.
+                  </p>
+                </div>
+                <div
+                  role="group"
+                  aria-label="Default search source"
+                  className="inline-flex flex-wrap items-center gap-1 rounded-2xl bg-surface p-1 self-start"
+                >
+                  {SEARCH_SOURCE_OPTIONS.map((opt) => {
+                    const selected = searchSource === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => onChangeSearchSource(opt.id)}
+                        className={`rounded-full px-3.5 py-1.5 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                          selected
+                            ? 'glass-tab-active text-accent'
+                            : 'text-ink-muted hover:text-ink'
+                        }`}
+                      >
+                        {opt.badge ? `${opt.label} (${opt.badge})` : opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <p className="text-sm font-bold text-ink">Sleep Timer</p>
@@ -1406,6 +1509,172 @@ export function SettingsView({
                 </button>
               </div>
             </form>
+
+            {/* Ask Anything, Query & Complaint Box */}
+            <section
+              id="settings-queries"
+              className="glass-dock flex flex-col gap-4 rounded-2xl p-5 sm:p-6"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent-soft text-accent">
+                    <MessageSquarePlus size={18} />
+                  </span>
+                  <div>
+                    <h2 className="font-display text-lg font-bold text-ink">
+                      Ask Anything & Complaints
+                    </h2>
+                    <p className="text-xs text-ink-muted">
+                      Send questions, complaints, bug reports, or song requests directly from settings.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <form onSubmit={(e) => void handleQuerySubmit(e)} className="flex flex-col gap-3.5">
+                <div
+                  role="group"
+                  aria-label="Query type"
+                  className="inline-flex flex-wrap items-center gap-1 self-start rounded-full bg-surface p-1"
+                >
+                  {USER_QUERY_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      aria-pressed={queryCategory === cat.id}
+                      onClick={() => {
+                        setQueryCategory(cat.id);
+                        setQueryError('');
+                      }}
+                      className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                        queryCategory === cat.id
+                          ? 'glass-tab-active text-accent'
+                          : 'text-ink-muted hover:text-ink'
+                      }`}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="settings-query-subject" className="text-xs font-semibold text-ink-muted">
+                      Subject (optional)
+                    </label>
+                    <input
+                      id="settings-query-subject"
+                      type="text"
+                      maxLength={120}
+                      value={querySubject}
+                      onChange={(e) => setQuerySubject(e.target.value)}
+                      placeholder="Short title or topic"
+                      className="rounded-lg border border-line bg-panel/80 px-3.5 py-2 text-xs font-semibold text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
+                    />
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <label htmlFor="settings-query-contact" className="text-xs font-semibold text-ink-muted">
+                      Email or Instagram handle (optional)
+                    </label>
+                    <input
+                      id="settings-query-contact"
+                      type="text"
+                      maxLength={120}
+                      value={queryContact}
+                      onChange={(e) => setQueryContact(e.target.value)}
+                      placeholder="For follow-up reply"
+                      className="rounded-lg border border-line bg-panel/80 px-3.5 py-2 text-xs font-semibold text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="settings-query-message" className="text-xs font-semibold text-ink-muted">
+                    Your message
+                  </label>
+                  <textarea
+                    id="settings-query-message"
+                    rows={3}
+                    maxLength={1000}
+                    value={queryMessage}
+                    onChange={(e) => {
+                      setQueryMessage(e.target.value);
+                      if (queryError) setQueryError('');
+                    }}
+                    placeholder={
+                      USER_QUERY_CATEGORIES.find((c) => c.id === queryCategory)?.placeholder ||
+                      'Write your question or complaint here…'
+                    }
+                    className="w-full resize-y rounded-xl border border-line bg-panel/80 px-3.5 py-2.5 text-sm font-medium text-ink placeholder-ink-subtle focus:border-accent focus:outline-none"
+                  />
+                </div>
+
+                {queryError && (
+                  <p role="alert" className="text-xs font-semibold text-red-600 dark:text-red-400">
+                    {queryError}
+                  </p>
+                )}
+
+                {querySuccess && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-2 rounded-xl border border-accent/35 bg-accent-soft px-3.5 py-2.5 text-xs font-bold text-ink"
+                  >
+                    <CheckCircle2 size={15} className="shrink-0 text-accent" />
+                    <span>
+                      Submitted cleanly · Ticket{' '}
+                      <span className="font-mono-tabular text-accent">{querySuccess.ticketCode}</span>
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-mono-tabular text-[11px] font-medium text-ink-subtle">
+                    {queryMessage.trim().length}/1000
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={submittingQuery || queryMessage.trim().length < 5}
+                    className="inline-flex h-9 items-center gap-2 rounded-full bg-accent px-4 text-xs font-bold text-white shadow-sm transition-all hover:bg-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:opacity-45 whitespace-nowrap"
+                  >
+                    <Send size={13} />
+                    <span>{submittingQuery ? 'Sending…' : 'Send Query'}</span>
+                  </button>
+                </div>
+              </form>
+
+              {submittedQueries.length > 0 && (
+                <div className="space-y-2.5 border-t border-line pt-4">
+                  <p className="text-xs font-bold text-ink-muted">
+                    Submitted Queries ({submittedQueries.length})
+                  </p>
+                  <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-panel/60">
+                    {submittedQueries.slice(0, 8).map((item) => (
+                      <div key={item.id} className="flex flex-col gap-1 px-3.5 py-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-ink-muted">
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-accent">
+                              {getQueryCategoryLabel(item.category)}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono-tabular">{item.ticketCode}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>{formatQueryTimestamp(item.createdAt)}</span>
+                          </span>
+                          <span className="font-bold text-ink-subtle">
+                            {item.status === 'received' ? 'Received' : 'Saved'}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-ink">{item.subject}</p>
+                        <p className="text-xs font-medium leading-relaxed text-ink-muted">
+                          {item.message}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </section>
 
             {/* App Version & Update Checker */}
             <section className="glass-dock flex flex-col gap-4 rounded-2xl p-5 sm:p-6">

@@ -2,6 +2,7 @@ import type { DownloadRecord, HistoryRecord, Track, UserProfile } from '../types
 import type { RepeatMode, VisualizerMode } from './playback';
 import type { AudioQualityMode } from './youtube';
 import { DEFAULT_ACCENT_THEME, normalizeAccentTheme, type AccentThemeId } from './theme';
+import { DEFAULT_SEARCH_SOURCE, normalizeSearchSource, type SearchSource } from './searchSource';
 
 export const HERO_STUDIO_IMAGE = '/src/assets/images/hero_listening_studio_1797769337710.jpg';
 export const COVER_LOFI = '/src/assets/images/room_cover_lofi_1797769338667.jpg';
@@ -82,6 +83,7 @@ const STORAGE_KEYS = {
   audioQuality: 'soundroom_audio_quality_v1',
   accentTheme: 'soundroom_accent_theme_v1',
   autoplay: 'soundroom_autoplay_v1',
+  searchSource: 'soundroom_search_source_v1',
 };
 
 function generateClientId(): string {
@@ -262,6 +264,23 @@ export function loadAudioQuality(): AudioQualityMode {
 export function saveAudioQuality(mode: AudioQualityMode): void {
   try {
     localStorage.setItem(STORAGE_KEYS.audioQuality, mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function loadSearchSource(): SearchSource {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.searchSource);
+    return raw ? normalizeSearchSource(raw) : DEFAULT_SEARCH_SOURCE;
+  } catch {
+    return DEFAULT_SEARCH_SOURCE;
+  }
+}
+
+export function saveSearchSource(source: SearchSource): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.searchSource, normalizeSearchSource(source));
   } catch {
     // Ignore storage errors
   }

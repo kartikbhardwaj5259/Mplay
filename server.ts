@@ -52,6 +52,17 @@ import {
   rotateFreshTracks,
   type GenreArtworkItem,
 } from './src/lib/discovery.ts';
+import {
+  normalizeArtistProfileData,
+  type ArtistAlbumSummary,
+  type ArtistProfileData,
+  type RelatedArtistSummary,
+} from './src/lib/artistProfile.ts';
+import {
+  createQueryTicketCode,
+  validateUserQueryInput,
+  type UserQueryRecord,
+} from './src/lib/userQueries.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,6 +72,7 @@ const AUDIUS_API_BASE = 'https://api.audius.co/v1';
 const AUDIUS_APP_NAME = 'Soundroom';
 const DATA_DIR = path.resolve(__dirname, '.data');
 const ROOMS_FILE = path.join(DATA_DIR, 'rooms.json');
+const QUERIES_FILE = path.join(DATA_DIR, 'queries.json');
 
 const ALLOWED_REACTIONS = new Set(['🔥', '❤️', '🎧', '✨', '👏', '🎵']);
 
@@ -1470,22 +1482,22 @@ app.get('/api/tracks/trending', async (req: Request, res: Response) => {
   }
 
   try {
-    const ytTracks = await fetchYouTubeTrending(genre, limit, parsedSeed, excludeIds);
-    if (ytTracks.length > 0) {
-      res.json({ tracks: ytTracks });
-      return;
-    }
-  } catch (err) {
-    console.error('YouTube Music trending fetch failed:', err);
-  }
-  try {
     const saavnTracks = await fetchJioSaavnTrending(genre, limit, parsedSeed, excludeIds);
     if (saavnTracks.length > 0) {
       res.json({ tracks: saavnTracks });
       return;
     }
   } catch (err) {
-    console.error('JioSaavn trending fallback failed:', err);
+    console.error('JioSaavn trending fetch failed:', err);
+  }
+  try {
+    const ytTracks = await fetchYouTubeTrending(genre, limit, parsedSeed, excludeIds);
+    if (ytTracks.length > 0) {
+      res.json({ tracks: ytTracks });
+      return;
+    }
+  } catch (err) {
+    console.error('YouTube Music trending fallback failed:', err);
   }
   try {
     const fallbackTracks = await fetchAudiusTrending(genre, limit);
@@ -1566,8 +1578,308 @@ app.get('/api/tracks/search', async (req: Request, res: Response) => {
     res.json({ tracks });
   } catch (err) {
     console.error('Search failed:', err);
+    if (req.query.optional === '1') {
+      res.json({ tracks: [] });
+      return;
+    }
     res.status(502).json({ error: 'Music search failed. Please try again.' });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Artist / Singer Profile & User Queries Endpoints
+// ---------------------------------------------------------------------------
+
+interface SaavnImageItem {
+  quality?: string;
+  url?: string;
+}
+
+interface SaavnArtistSearchItem {
+  id?: string;
+  name?: string;
+  image?: SaavnImageItem[] | string;
+}
+
+interface SaavnArtistDetailsRaw {
+  id?: string;
+  name?: string;
+  isVerified?: boolean;
+  followerCount?: number | string;
+  fanCount?: number | string;
+  dominantLanguage?: string;
+  dominantType?: string;
+  bio?: Array<{ title?: string; text?: string }> | string;
+  image?: SaavnImageItem[] | string;
+  topSongs?: SaavnSongRaw[];
+  topAlbums?: Array<{
+    id?: string;
+    name?: string;
+    year?: string | number;
+    songCount?: number | string;
+    language?: string;
+    image?: SaavnImageItem[] | string;
+  }>;
+  similarArtists?: Array<{
+    id?: string;
+    name?: string;
+    followers?: number | string;
+    image?: SaavnImageItem[] | string;
+  }>;
+}
+
+function pickBestSaavnImage(raw: SaavnImageItem[] | string | undefined): string {
+  if (typeof raw === 'string') {
+    return isAllowedSaavnUrl(raw) ? raw : '';
+  }
+  if (!Array.isArray(raw)) return '';
+  for (const preferred of ['500x500', '150x150', '50x50']) {
+    const match = raw.find((item) => item?.quality === preferred && item.url && isAllowedSaavnUrl(item.url));
+    if (match?.url) return match.url;
+  }
+  const anyValid = [...raw].reverse().find((item) => item?.url && isAllowedSaavnUrl(item.url));
+  return anyValid?.url || '';
+}
+
+function extractSaavnArtistBio(rawBio: SaavnArtistDetailsRaw['bio']): string {
+  if (typeof rawBio === 'string') return rawBio;
+  if (Array.isArray(rawBio)) {
+    return rawBio
+      .map((section) => section?.text || '')
+      .filter(Boolean)
+      .join(' ');
+  }
+  return '';
+}
+
+async function fetchWikipediaArtistBio(artistName: string): Promise<{ bio: string; thumbnail?: string }> {
+  try {
+    const slug = encodeURIComponent(artistName.trim().replace(/\s+/g, '_'));
+    const res = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${slug}`, {
+      headers: {
+        'User-Agent': 'MplayMusicApp/1.0',
+      },
+      signal: AbortSignal.timeout(3_500),
+    });
+    if (!res.ok) return { bio: '' };
+    const data = (await res.json()) as {
+      type?: string;
+      description?: string;
+      extract?: string;
+      thumbnail?: { source?: string };
+      originalimage?: { source?: string };
+    };
+    if (data.type === 'disambiguation') return { bio: '' };
+    const desc = (data.description || '').toLowerCase();
+    const extract = data.extract || '';
+    const looksMusical =
+      !desc ||
+      /singer|musician|composer|rapper|band|artist|vocalist|playback|songwriter|dj|producer|music/.test(
+        `${desc} ${extract.slice(0, 220).toLowerCase()}`
+      );
+    if (!looksMusical) return { bio: '' };
+    const img =
+      data.originalimage?.source?.startsWith('https://')
+        ? data.originalimage.source
+        : data.thumbnail?.source?.startsWith('https://')
+          ? data.thumbnail.source
+          : undefined;
+    return { bio: extract, thumbnail: img };
+  } catch {
+    return { bio: '' };
+  }
+}
+
+const artistProfileCache = new Map<string, CacheEntry<ArtistProfileData>>();
+
+app.get('/api/artists/profile', async (req: Request, res: Response) => {
+  const artistName = sanitizeText(req.query.name, 100);
+  if (!artistName) {
+    res.status(400).json({ error: 'Artist name is required' });
+    return;
+  }
+
+  const cacheKey = artistName.toLowerCase();
+  const cached = artistProfileCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json({ profile: cached.value });
+    return;
+  }
+
+  try {
+    const [saavnArtistSearch, saavnSongsRes, ytSongsRes, wikiRes] = await Promise.allSettled([
+      fetch(`${JIOSAAVN_API_BASE}/search/artists?query=${encodeURIComponent(artistName)}&limit=5`, {
+        signal: AbortSignal.timeout(5_500),
+      }).then((r) => (r.ok ? r.json() : null)),
+      searchJioSaavn(artistName, 16, 'All Genres'),
+      searchYouTubeMusic(`${artistName} songs`, 14, 'All Genres', false),
+      fetchWikipediaArtistBio(artistName),
+    ]);
+
+    let matchedArtistId = '';
+    let matchedArtistArt = '';
+    let matchedArtistName = artistName;
+    if (saavnArtistSearch.status === 'fulfilled' && saavnArtistSearch.value) {
+      const results = (saavnArtistSearch.value as { data?: { results?: SaavnArtistSearchItem[] } })?.data
+        ?.results;
+      if (Array.isArray(results) && results.length > 0) {
+        const lowerTarget = artistName.toLowerCase();
+        const exact =
+          results.find((a) => (a.name || '').trim().toLowerCase() === lowerTarget) ||
+          results.find((a) => (a.name || '').trim().toLowerCase().includes(lowerTarget)) ||
+          results[0];
+        if (exact?.id) {
+          matchedArtistId = exact.id;
+          matchedArtistName = exact.name?.trim() || artistName;
+          matchedArtistArt = pickBestSaavnImage(exact.image);
+        }
+      }
+    }
+
+    let details: SaavnArtistDetailsRaw | null = null;
+    if (matchedArtistId && /^[a-zA-Z0-9_-]{1,32}$/.test(matchedArtistId)) {
+      try {
+        const detailRes = await fetch(
+          `${JIOSAAVN_API_BASE}/artists/${encodeURIComponent(matchedArtistId)}?songCount=15&albumCount=8`,
+          { signal: AbortSignal.timeout(5_500) }
+        );
+        if (detailRes.ok) {
+          const detailJson = (await detailRes.json()) as { data?: SaavnArtistDetailsRaw };
+          details = detailJson?.data || null;
+        }
+      } catch {
+        // Proceed with search + wiki data cleanly
+      }
+    }
+
+    const detailSongs: Track[] = [];
+    for (const rawSong of details?.topSongs || []) {
+      const mapped = mapSaavnSongToTrack(rawSong, 'Music', STARTER_COVERS.electronic);
+      if (!mapped) continue;
+      jiosaavnStreamMap.set(mapped.track.sourceId, mapped.urls);
+      detailSongs.push(mapped.track);
+    }
+
+    const saavnSearched = saavnSongsRes.status === 'fulfilled' ? saavnSongsRes.value : [];
+    const ytSearched = ytSongsRes.status === 'fulfilled' ? ytSongsRes.value : [];
+    const allTopTracks = dedupeTracks([...detailSongs, ...saavnSearched, ...ytSearched]);
+
+    const albums: ArtistAlbumSummary[] = (details?.topAlbums || [])
+      .map((alb): ArtistAlbumSummary | null => {
+        if (!alb?.name) return null;
+        return {
+          id: alb.id || alb.name.toLowerCase(),
+          title: alb.name,
+          year: alb.year ? String(alb.year) : undefined,
+          artworkUrl: pickBestSaavnImage(alb.image) || matchedArtistArt || allTopTracks[0]?.artworkUrl || '',
+          trackCount: alb.songCount ? Number(alb.songCount) : undefined,
+          language: alb.language || undefined,
+        };
+      })
+      .filter((a): a is ArtistAlbumSummary => a !== null);
+
+    const relatedArtists: RelatedArtistSummary[] = (details?.similarArtists || [])
+      .map((rel): RelatedArtistSummary | null => {
+        if (!rel?.name) return null;
+        return {
+          id: rel.id || rel.name.toLowerCase(),
+          name: rel.name,
+          artworkUrl: pickBestSaavnImage(rel.image) || matchedArtistArt || allTopTracks[0]?.artworkUrl || '',
+          followers: rel.followers ? Number(rel.followers) : undefined,
+        };
+      })
+      .filter((r): r is RelatedArtistSummary => r !== null);
+
+    const wiki = wikiRes.status === 'fulfilled' ? wikiRes.value : { bio: '' };
+    const saavnBio = extractSaavnArtistBio(details?.bio);
+    const fanCountNum = Number(details?.followerCount || details?.fanCount);
+
+    const profile = normalizeArtistProfileData({
+      name: details?.name || matchedArtistName,
+      verified: details?.isVerified ?? true,
+      artworkUrl:
+        pickBestSaavnImage(details?.image) ||
+        matchedArtistArt ||
+        wiki.thumbnail ||
+        allTopTracks[0]?.artworkUrl ||
+        STARTER_COVERS.electronic,
+      bannerUrl: wiki.thumbnail || pickBestSaavnImage(details?.image) || matchedArtistArt || allTopTracks[0]?.artworkUrl,
+      followerCount: Number.isFinite(fanCountNum) && fanCountNum > 0 ? fanCountNum : undefined,
+      genres: details?.dominantLanguage
+        ? [details.dominantLanguage.replace(/^\w/, (c) => c.toUpperCase())]
+        : [],
+      bio: saavnBio || wiki.bio,
+      topTracks: allTopTracks,
+      albums,
+      relatedArtists,
+    });
+
+    artistProfileCache.set(cacheKey, {
+      value: profile,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+    res.json({ profile });
+  } catch (err) {
+    console.error('Artist profile lookup failed:', err);
+    res.status(502).json({ error: 'Unable to load artist profile right now.' });
+  }
+});
+
+function loadPersistedQueries(): UserQueryRecord[] {
+  try {
+    if (!fs.existsSync(QUERIES_FILE)) return [];
+    const raw = fs.readFileSync(QUERIES_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) ? (parsed as UserQueryRecord[]).slice(0, 100) : [];
+  } catch {
+    return [];
+  }
+}
+
+let persistedQueries: UserQueryRecord[] = loadPersistedQueries();
+
+function savePersistedQueries(items: UserQueryRecord[]): void {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const tmpPath = `${QUERIES_FILE}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(items.slice(0, 100), null, 2), 'utf8');
+    fs.renameSync(tmpPath, QUERIES_FILE);
+  } catch (err) {
+    console.warn('Could not persist user queries:', err);
+  }
+}
+
+app.get('/api/queries', (_req: Request, res: Response) => {
+  res.json({ queries: persistedQueries.slice(0, 50) });
+});
+
+app.post('/api/queries', (req: Request, res: Response) => {
+  const validated = validateUserQueryInput({
+    category: req.body?.category,
+    subject: req.body?.subject,
+    message: req.body?.message,
+    contact: req.body?.contact,
+  });
+  if (!validated.ok) {
+    res.status(400).json({ error: validated.error });
+    return;
+  }
+
+  const record: UserQueryRecord = {
+    id: crypto.randomUUID(),
+    ticketCode: createQueryTicketCode(),
+    category: validated.category,
+    subject: validated.subject,
+    message: validated.message,
+    contact: validated.contact,
+    senderName: sanitizeText(req.body?.senderName, 32) || 'Listener',
+    createdAt: Date.now(),
+    status: 'received',
+  };
+
+  persistedQueries = [record, ...persistedQueries].slice(0, 100);
+  savePersistedQueries(persistedQueries);
+  res.status(201).json({ query: record });
 });
 
 async function handleAudioProxy(req: Request, res: Response, asDownload: boolean): Promise<void> {

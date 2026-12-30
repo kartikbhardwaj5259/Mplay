@@ -1198,6 +1198,55 @@ input[type="range"].studio-slider::-moz-range-thumb {
   will-change: transform, opacity;
 }
 
+@keyframes consoleRise {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-console-rise {
+  animation: consoleRise 320ms cubic-bezier(0.16, 1, 0.3, 1) 40ms both;
+  will-change: transform, opacity;
+}
+
+@keyframes rowSlideIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-row-in {
+  animation: rowSlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: calc(var(--stagger-index, 0) * 32ms);
+  will-change: transform, opacity;
+}
+
+@keyframes tabPop {
+  0% {
+    transform: scale(0.94);
+  }
+  55% {
+    transform: scale(1.03);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.animate-tab-pop {
+  animation: tabPop 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @keyframes viewIn {
   0% {
     opacity: 0;
@@ -1229,6 +1278,9 @@ input[type="range"].studio-slider::-moz-range-thumb {
 @media (prefers-reduced-motion: reduce) {
   .animate-float-reaction,
   .animate-overlay-in,
+  .animate-console-rise,
+  .animate-row-in,
+  .animate-tab-pop,
   .animate-view-in,
   .animate-card-in,
   .animate-menu-pop,

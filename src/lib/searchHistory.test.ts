@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  MAX_SEARCH_HISTORY,
   filterSearchHistory,
   normalizeSearchQuery,
   recordSearchHistory,
@@ -36,6 +37,16 @@ test('recordSearchHistory deduplicates case-insensitively, moves newest to top, 
   const capped = recordSearchHistory(updated, 'Kesariya', 'youtube', 600, 2);
   assert.equal(capped.length, 2);
   assert.equal(capped[0].query, 'Kesariya');
+});
+
+test('recordSearchHistory supports increased default history size', () => {
+  assert.ok(MAX_SEARCH_HISTORY >= 30);
+  let entries: SearchHistoryEntry[] = [];
+  for (let i = 1; i <= 25; i += 1) {
+    entries = recordSearchHistory(entries, `Song Query ${i}`, 'youtube', i * 100);
+  }
+  assert.equal(entries.length, 25);
+  assert.equal(entries[0]?.query, 'Song Query 25');
 });
 
 test('removeSearchHistoryEntry and filterSearchHistory work cleanly', () => {

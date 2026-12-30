@@ -83,8 +83,10 @@ export function NowPlayingOptionsMenu({
         aria-expanded={open}
         aria-label="More playback and player customization options"
         title="Customize & options"
-        className={`glass-dock flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
-          open ? 'text-accent ring-1 ring-accent/35' : 'text-ink-muted hover:text-ink'
+        className={`flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all active:scale-95 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+          open
+            ? 'border-accent/40 bg-accent-soft text-accent'
+            : 'border-line bg-panel text-ink-muted hover:bg-surface-hover hover:text-ink'
         }`}
       >
         <SlidersHorizontal size={14} />
