@@ -136,3 +136,60 @@ export function shouldAttemptYoutubeBackgroundHandoff(params: {
     !params.alreadyAttemptedForTrack
   );
 }
+
+export function clampSeekSeconds(seconds: number, maxDuration: number): number {
+  if (!Number.isFinite(seconds)) return 0;
+  const safeMax = Number.isFinite(maxDuration) && maxDuration > 0 ? maxDuration : Number.MAX_SAFE_INTEGER;
+  return Math.min(safeMax, Math.max(0, seconds));
+}
+
+export type WatchdogAction = 'none' | 'resume-play' | 'recover-buffer';
+
+export function evaluateWatchdogAction(params: {
+  isPlaying: boolean;
+  engine: AudioEngineKind;
+  audioPaused: boolean;
+  audioEnded: boolean;
+  audioSeeking: boolean;
+  hasSrc: boolean;
+  readyState: number;
+  currentTime: number;
+  lastObservedTime: number;
+  stalledTicks: number;
+  suppressedUntilMs: number;
+  nowMs: number;
+}): { action: WatchdogAction; nextStalledTicks: number } {
+  if (
+    !params.isPlaying ||
+    params.engine !== 'html-audio' ||
+    params.audioEnded ||
+    params.audioSeeking ||
+    !params.hasSrc ||
+    params.nowMs < params.suppressedUntilMs
+  ) {
+    return { action: 'none', nextStalledTicks: 0 };
+  }
+
+  if (params.audioPaused) {
+    if (params.readyState >= 2) {
+      return { action: 'resume-play', nextStalledTicks: 0 };
+    }
+    const nextTicks = params.stalledTicks + 1;
+    if (nextTicks >= 2) {
+      return { action: 'recover-buffer', nextStalledTicks: 0 };
+    }
+    return { action: 'none', nextStalledTicks: nextTicks };
+  }
+
+  const progressed = Math.abs(params.currentTime - params.lastObservedTime) > 0.15;
+  if (progressed) {
+    return { action: 'none', nextStalledTicks: 0 };
+  }
+
+  const nextTicks = params.stalledTicks + 1;
+  if (nextTicks >= 2 && params.readyState < 3) {
+    return { action: 'recover-buffer', nextStalledTicks: 0 };
+  }
+  return { action: 'none', nextStalledTicks: nextTicks };
+}
+

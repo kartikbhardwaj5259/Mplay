@@ -1,3 +1,4 @@
+import { memo } from 'react';
 import { Home, ListMusic, Search } from 'lucide-react';
 import type { ClientView } from '../types/music';
 import type { BottomNavStyle } from '../lib/appearance';
@@ -10,7 +11,7 @@ interface BottomGlassNavProps {
   onSelect: (view: ClientView) => void;
 }
 
-export function BottomGlassNav({
+export const BottomGlassNav = memo(function BottomGlassNav({
   view,
   likedCount,
   navStyle = 'floating',
@@ -86,4 +87,4 @@ export function BottomGlassNav({
       </nav>
     </div>
   );
-}
+});

@@ -31,7 +31,7 @@ export const SETTINGS_DECKS: readonly SettingsDeckMeta[] = [
   {
     id: 'display',
     title: 'Display & UI',
-    subtitle: 'Roboto weight, corners, nav & motion',
+    subtitle: 'Phone font, corners, nav & motion',
   },
   {
     id: 'playback',

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
   Download,
   ExternalLink,
@@ -18,9 +18,15 @@ import {
 import type { Track } from '../types/music';
 import { formatDuration } from '../lib/format';
 import type { RepeatMode } from '../lib/playback';
+import { usePlaybackClock } from '../lib/playbackClock';
 import { formatTrackQualityLabel } from '../lib/youtube';
 import type { MiniPlayerBg, MiniPlayerShape } from '../lib/appearance';
 import { upgradeArtworkToHd } from '../lib/nativeMediaControls';
+import {
+  getResolvedArtworkUrl,
+  isArtworkWarm,
+  warmSingleArtwork,
+} from '../lib/artworkPreload';
 import {
   getStrokeDashOffset,
   pointerToProgress,
@@ -33,8 +39,8 @@ import { EqualizerBars } from './EqualizerBars';
 interface PlayerBarProps {
   track: Track | null;
   isPlaying: boolean;
-  currentTime: number;
-  duration: number;
+  currentTime?: number;
+  duration?: number;
   volume: number;
   isMuted: boolean;
   isLiked: boolean;
@@ -66,11 +72,11 @@ const RING_CENTER = RING_VIEW / 2;
 const RING_RADIUS = 29;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
-export function PlayerBar({
+export const PlayerBar = memo(function PlayerBar({
   track,
   isPlaying,
-  currentTime,
-  duration,
+  currentTime: propCurrentTime,
+  duration: propDuration,
   volume,
   isMuted,
   isLiked,
@@ -96,6 +102,9 @@ export function PlayerBar({
   onResync,
   onOpenNowPlaying,
 }: PlayerBarProps) {
+  const clock = usePlaybackClock();
+  const currentTime = propCurrentTime ?? clock.currentTime;
+  const duration = propDuration ?? clock.duration;
   const ringRef = useRef<HTMLDivElement | null>(null);
   const [draggingProgress, setDraggingProgress] = useState<number | null>(null);
   const [hoveringRing, setHoveringRing] = useState(false);
@@ -117,7 +126,28 @@ export function PlayerBar({
   const canSeek = Boolean(track && canControl && effectiveDuration > 0);
   const isScrubbing = draggingProgress !== null;
   const hdArtwork = track?.artworkUrl ? upgradeArtworkToHd(track.artworkUrl) : '';
-  const hasFullBgArt = Boolean(hdArtwork && miniPlayerBg !== 'glass');
+  const resolvedHdArtwork = hdArtwork ? getResolvedArtworkUrl(hdArtwork) : '';
+  const [warmBackdropUrl, setWarmBackdropUrl] = useState(() =>
+    resolvedHdArtwork && isArtworkWarm(resolvedHdArtwork) ? resolvedHdArtwork : '',
+  );
+  useEffect(() => {
+    if (!resolvedHdArtwork) {
+      setWarmBackdropUrl('');
+      return;
+    }
+    if (isArtworkWarm(resolvedHdArtwork)) {
+      setWarmBackdropUrl(resolvedHdArtwork);
+      return;
+    }
+    let cancelled = false;
+    void warmSingleArtwork(resolvedHdArtwork).then((working) => {
+      if (!cancelled) setWarmBackdropUrl(working || '');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolvedHdArtwork]);
+  const hasFullBgArt = Boolean(warmBackdropUrl && miniPlayerBg !== 'glass');
   const radiusClass = miniPlayerShape === 'docked' ? 'rounded-2xl' : 'rounded-full';
   const heightClass = miniPlayerCompact ? 'h-[60px] sm:h-[66px]' : 'h-[68px] sm:h-[76px]';
 
@@ -167,12 +197,13 @@ export function PlayerBar({
           aria-hidden="true"
           className={`pointer-events-none absolute inset-0 overflow-hidden ${radiusClass}`}
         >
-          {hdArtwork && miniPlayerBg === 'hd-art' && (
+          {warmBackdropUrl && miniPlayerBg === 'hd-art' && (
             <>
               <img
-                src={hdArtwork}
+                src={warmBackdropUrl}
                 alt=""
                 referrerPolicy="no-referrer"
+                decoding="sync"
                 className={`absolute inset-0 h-full w-full scale-105 object-cover object-center blur-[9px] saturate-150 transition-opacity duration-500 ${
                   isPlaying ? 'opacity-60' : 'opacity-42'
                 }`}
@@ -180,12 +211,13 @@ export function PlayerBar({
               <div className="absolute inset-0 bg-gradient-to-r from-white/75 via-white/62 to-white/70 dark:from-black/72 dark:via-black/58 dark:to-black/68" />
             </>
           )}
-          {hdArtwork && miniPlayerBg === 'vivid-art' && (
+          {warmBackdropUrl && miniPlayerBg === 'vivid-art' && (
             <>
               <img
-                src={hdArtwork}
+                src={warmBackdropUrl}
                 alt=""
                 referrerPolicy="no-referrer"
+                decoding="sync"
                 className={`absolute inset-0 h-full w-full scale-105 object-cover object-center blur-[3px] saturate-[1.85] transition-opacity duration-500 ${
                   isPlaying ? 'opacity-85' : 'opacity-65'
                 }`}
@@ -193,11 +225,12 @@ export function PlayerBar({
               <div className="absolute inset-0 bg-gradient-to-r from-black/58 via-black/42 to-black/58" />
             </>
           )}
-          {hdArtwork && miniPlayerBg === 'glass' && (
+          {warmBackdropUrl && miniPlayerBg === 'glass' && (
             <img
-              src={hdArtwork}
+              src={warmBackdropUrl}
               alt=""
               referrerPolicy="no-referrer"
+              decoding="sync"
               className={`absolute -left-4 top-1/2 h-36 w-36 -translate-y-1/2 rounded-full object-cover blur-3xl transition-opacity duration-500 ${
                 isPlaying ? 'opacity-32' : 'opacity-18'
               }`}
@@ -604,4 +637,4 @@ export function PlayerBar({
       </footer>
     </div>
   );
-}
+});

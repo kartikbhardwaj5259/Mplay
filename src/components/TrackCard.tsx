@@ -164,7 +164,7 @@ export const TrackCard = memo(function TrackCard({
           ? ({ '--stagger-index': staggerIndex } as CSSProperties)
           : undefined
       }
-      className={`group flex flex-col transition-transform duration-200 will-change-transform hover:-translate-y-0.5 active:scale-[0.97] ${
+      className={`group flex flex-col transition-transform duration-200 hover:-translate-y-0.5 active:scale-[0.97] ${
         typeof staggerIndex === 'number' ? 'animate-card-in' : ''
       } ${isLaunching ? 'animate-song-launch' : ''} ${isMid ? 'gap-1.5 sm:gap-2' : 'gap-2 sm:gap-3'}`}
     >

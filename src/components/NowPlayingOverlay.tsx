@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type TouchEvent } from 'react';
+import { memo, useEffect, useRef, useState, type TouchEvent } from 'react';
 import {
   ChevronDown,
   Download,
@@ -25,26 +25,34 @@ import {
   formatRemainingSeconds,
   type RepeatMode,
 } from '../lib/playback';
+import { usePlaybackClock } from '../lib/playbackClock';
 import { getSkipVoteThreshold } from '../lib/roomVotes';
 import {
   formatTrackQualityLabel,
-  getNextYouTubeThumbFallback,
   type AudioQualityMode,
 } from '../lib/youtube';
 import type { SleepTimerMinutes } from '../lib/sleepTimer';
 import type { AccentThemeId } from '../lib/theme';
 import type { AppearanceSettings } from '../lib/appearance';
 import { upgradeArtworkToHd } from '../lib/nativeMediaControls';
+import {
+  getResolvedArtworkUrl,
+  isArtworkWarm,
+  warmArtworkUrls,
+  warmSingleArtwork,
+} from '../lib/artworkPreload';
 import { CoverArt } from './CoverArt';
 import { EqualizerBars } from './EqualizerBars';
+import { SeekSlider } from './SeekSlider';
 import { SleepTimerMenu } from './SleepTimerMenu';
 import { NowPlayingOptionsMenu } from './NowPlayingOptionsMenu';
 
 interface NowPlayingOverlayProps {
   track: Track;
   isPlaying: boolean;
-  currentTime: number;
-  duration: number;
+  currentTime?: number;
+  duration?: number;
+  bufferedSeconds?: number;
   volume: number;
   isMuted: boolean;
   isLiked: boolean;
@@ -62,6 +70,8 @@ interface NowPlayingOverlayProps {
   canControl: boolean;
   queueCount: number;
   reactions: RoomReaction[];
+  closing?: boolean;
+  onExitComplete?: () => void;
   onClose: () => void;
   onTogglePlay: () => void;
   onPrev: () => void;
@@ -89,11 +99,12 @@ interface NowPlayingOverlayProps {
   onSelectArtist?: (artistName: string) => void;
 }
 
-export function NowPlayingOverlay({
+export const NowPlayingOverlay = memo(function NowPlayingOverlay({
   track,
   isPlaying,
-  currentTime,
-  duration,
+  currentTime: propCurrentTime,
+  duration: propDuration,
+  bufferedSeconds: propBufferedSeconds,
   volume,
   isMuted,
   isLiked,
@@ -111,6 +122,8 @@ export function NowPlayingOverlay({
   canControl,
   queueCount,
   reactions,
+  closing = false,
+  onExitComplete,
   onClose,
   onTogglePlay,
   onPrev,
@@ -137,10 +150,14 @@ export function NowPlayingOverlay({
   onOpenPanel,
   onSelectArtist,
 }: NowPlayingOverlayProps) {
+  const clock = usePlaybackClock();
+  const currentTime = propCurrentTime ?? clock.currentTime;
+  const duration = propDuration ?? clock.duration;
+  const bufferedSeconds = propBufferedSeconds ?? clock.bufferedSeconds;
   const effectiveDuration = duration > 0 ? duration : track.duration || 0;
-  const clampedTime = Math.min(Math.max(0, currentTime), effectiveDuration || 0);
-  const progressPct =
-    effectiveDuration > 0 ? Math.min(100, (clampedTime / effectiveDuration) * 100) : 0;
+  const [scrubTime, setScrubTime] = useState<number | null>(null);
+
+  const clampedTime = Math.min(Math.max(0, scrubTime ?? currentTime), effectiveDuration || 0);
   const remaining = formatRemainingSeconds(clampedTime, effectiveDuration);
   const effectiveVolume = isMuted ? 0 : volume;
   const volumePct = Math.min(100, Math.max(0, effectiveVolume * 100));
@@ -151,25 +168,51 @@ export function NowPlayingOverlay({
   const isFullscreen = appearance.artworkLayout === 'fullscreen';
   const hdArtwork = upgradeArtworkToHd(track.artworkUrl);
   const isPureBlackBackdrop = !isFullscreen && appearance.expandedBackdrop === 'black';
+  const cleanGenre = track.genre?.trim() || '';
+  const cleanAlbum = track.album?.trim() || '';
 
-  const [backdropSrc, setBackdropSrc] = useState(hdArtwork);
+  const [backdropSrc, setBackdropSrc] = useState(() => {
+    const resolved = getResolvedArtworkUrl(hdArtwork);
+    return resolved && isArtworkWarm(resolved) ? resolved : '';
+  });
   const [dragOffsetY, setDragOffsetY] = useState(0);
+  const [exitFromY, setExitFromY] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
   const dragStartYRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    setBackdropSrc(hdArtwork);
-  }, [hdArtwork]);
-
-  const handleBackdropError = () => {
-    const nextFallback = getNextYouTubeThumbFallback(backdropSrc);
-    if (nextFallback && nextFallback !== backdropSrc) {
-      setBackdropSrc(nextFallback);
-    } else {
+    warmArtworkUrls([track.artworkUrl, hdArtwork], 4);
+    const resolved = getResolvedArtworkUrl(hdArtwork);
+    if (!resolved) {
       setBackdropSrc('');
+      return;
     }
-  };
+    if (isArtworkWarm(resolved)) {
+      setBackdropSrc(resolved);
+      return;
+    }
+    let cancelled = false;
+    setBackdropSrc('');
+    void warmSingleArtwork(resolved).then((workingUrl) => {
+      if (!cancelled) {
+        setBackdropSrc(workingUrl || '');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hdArtwork, track.artworkUrl]);
+
+  useEffect(() => {
+    setScrubTime(null);
+  }, [track.id]);
+
+  useEffect(() => {
+    if (!closing) {
+      setExitFromY(0);
+    }
+  }, [closing]);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -204,13 +247,13 @@ export function NowPlayingOverlay({
   const handleTouchEnd = () => {
     if (dragStartYRef.current === null) return;
     const shouldClose = dragOffsetY > 90;
+    const releasedY = dragOffsetY;
     dragStartYRef.current = null;
     setIsDragging(false);
+    setDragOffsetY(0);
     if (shouldClose) {
-      setDragOffsetY(0);
+      setExitFromY(releasedY);
       onClose();
-    } else {
-      setDragOffsetY(0);
     }
   };
 
@@ -238,22 +281,24 @@ export function NowPlayingOverlay({
 
   const consoleContent = (
     <div className="relative z-10 flex flex-col gap-3 sm:gap-4">
-      {/* Track Metadata + Action Pills */}
+      {/* Track Metadata + Modern Action Pills */}
       <div className="flex items-start justify-between gap-3">
         <div key={`np-meta-${track.id}`} className="animate-song-enter min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold text-ink-muted">
             {appearance.showTechBadge && (
-              <span className="inline-flex items-center gap-1.5 rounded-full bg-accent-soft px-2.5 py-0.5 font-bold text-accent ring-1 ring-accent/20">
+              <span className="inline-flex items-center gap-1.5 rounded-lg bg-accent-soft px-2.5 py-0.5 font-bold text-accent ring-1 ring-accent/20">
                 {formatTrackQualityLabel(track)}
               </span>
             )}
-            <span className="font-semibold">{track.genre}</span>
-            {track.album && (
+            {cleanGenre && <span className="font-semibold">{cleanGenre}</span>}
+            {cleanAlbum && (
               <>
-                <span aria-hidden="true" className="hidden opacity-60 sm:inline">
-                  ·
-                </span>
-                <span className="hidden truncate sm:inline">{track.album}</span>
+                {cleanGenre && (
+                  <span aria-hidden="true" className="hidden opacity-60 sm:inline">
+                    ·
+                  </span>
+                )}
+                <span className="hidden truncate sm:inline">{cleanAlbum}</span>
               </>
             )}
           </div>
@@ -285,7 +330,7 @@ export function NowPlayingOverlay({
             type="button"
             onClick={() => onToggleLike(track)}
             aria-label={isLiked ? 'Unlike track' : 'Like track'}
-            className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+            className={`flex h-10 w-10 items-center justify-center rounded-2xl border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
               isLiked
                 ? 'border-accent/35 bg-accent-soft text-accent'
                 : `${controllerControlClass} text-ink-muted hover:text-ink`
@@ -303,7 +348,7 @@ export function NowPlayingOverlay({
               onClick={() => onDownload(track)}
               aria-label="Download track"
               title={`Download ${track.fileExt.toUpperCase()}`}
-              className={`flex h-10 w-10 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${controllerControlClass} text-ink-muted hover:text-ink`}
+              className={`flex h-10 w-10 items-center justify-center rounded-2xl transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${controllerControlClass} text-ink-muted hover:text-ink`}
             >
               <Download size={17} />
             </button>
@@ -311,52 +356,37 @@ export function NowPlayingOverlay({
         </div>
       </div>
 
-      {/* Slim Glass Track Seek Slider */}
+      {/* Customizable Seek Slider (Slim default, Wavy, Standard, Buffer, Squeezy) */}
       <div className="flex flex-col gap-1.5">
-        <div className="group relative flex h-4 items-center">
-          <div className="pointer-events-none h-[3px] w-full overflow-hidden rounded-full bg-ink/18 transition-all duration-150 group-hover:h-[4.5px] dark:bg-white/24">
-            <div
-              className="h-full rounded-full bg-gradient-to-r from-accent via-accent to-accent-hover transition-[width] duration-100"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-          <input
-            type="range"
-            min={0}
-            max={effectiveDuration || 100}
-            step={0.5}
-            value={clampedTime}
-            disabled={!canControl}
-            onChange={(e) => onSeek(Number(e.target.value))}
-            aria-label="Seek position"
-            className="absolute inset-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-          />
-          {canControl && (
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-[1.5px] border-white bg-accent shadow-md transition-transform duration-150 group-hover:scale-135"
-              style={{ left: `${progressPct}%` }}
-            />
-          )}
-        </div>
+        <SeekSlider
+          styleMode={appearance.sliderStyle}
+          currentTime={currentTime}
+          duration={effectiveDuration}
+          bufferedSeconds={bufferedSeconds}
+          isPlaying={isPlaying}
+          canControl={canControl}
+          trackId={track.id}
+          onSeek={onSeek}
+          onScrubPreview={setScrubTime}
+        />
         <div className="flex items-center justify-between text-[11px] font-semibold text-ink-muted">
           <span className="font-mono-tabular">{formatDuration(clampedTime)}</span>
           <span className="font-mono-tabular">-{formatDuration(remaining)}</span>
         </div>
       </div>
 
-      {/* Tactile Transport Controls */}
-      <div className="flex items-center justify-center gap-3 sm:gap-5">
+      {/* Modern Transport Controls with Rounded-Rectangle Play Button */}
+      <div className="flex items-center justify-center gap-2.5 sm:gap-4">
         {!room && (
           <button
             type="button"
             onClick={onToggleShuffle}
             aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
             aria-pressed={shuffle}
-            className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 ${
+            className={`flex h-10 w-10 items-center justify-center rounded-2xl transition-all duration-150 hover:scale-105 active:scale-95 ${
               shuffle
                 ? 'bg-accent-soft text-accent ring-1 ring-accent/30'
-                : 'text-ink-muted hover:bg-white/25 hover:text-ink dark:hover:bg-white/10'
+                : 'text-ink-muted hover:bg-surface hover:text-ink'
             }`}
           >
             <Shuffle size={17} />
@@ -368,22 +398,23 @@ export function NowPlayingOverlay({
           onClick={onPrev}
           disabled={!canControl}
           aria-label="Previous track"
-          className={`flex h-11 w-11 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${controllerControlClass}`}
+          className={`flex h-12 w-12 items-center justify-center rounded-2xl transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${controllerControlClass}`}
         >
           <SkipBack size={20} fill="currentColor" />
         </button>
 
         <button
           type="button"
+          data-testid="expanded-play-button"
           onClick={onTogglePlay}
           disabled={!canControl}
           aria-label={isPlaying ? 'Pause' : 'Play'}
-          className="flex h-[66px] w-[66px] items-center justify-center rounded-full bg-accent text-white shadow-[0_14px_30px_-6px_rgba(0,0,0,0.45)] transition-all duration-150 hover:scale-105 hover:bg-accent-hover active:scale-90 disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-subtle"
+          className="flex h-[58px] w-[84px] items-center justify-center rounded-[20px] bg-accent text-white shadow-[0_14px_30px_-8px_rgba(0,0,0,0.42),inset_0_1px_0_rgba(255,255,255,0.28)] transition-all duration-150 hover:scale-[1.04] hover:bg-accent-hover active:scale-95 disabled:cursor-not-allowed disabled:bg-surface disabled:text-ink-subtle"
         >
           {isPlaying ? (
-            <Pause size={25} fill="currentColor" />
+            <Pause size={24} fill="currentColor" />
           ) : (
-            <Play size={25} fill="currentColor" className="ml-0.5" />
+            <Play size={24} fill="currentColor" className="ml-0.5" />
           )}
         </button>
 
@@ -392,7 +423,7 @@ export function NowPlayingOverlay({
           onClick={onNext}
           disabled={!canControl}
           aria-label="Next track"
-          className={`flex h-11 w-11 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${controllerControlClass}`}
+          className={`flex h-12 w-12 items-center justify-center rounded-2xl transition-all duration-150 hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-35 ${controllerControlClass}`}
         >
           <SkipForward size={20} fill="currentColor" />
         </button>
@@ -402,7 +433,7 @@ export function NowPlayingOverlay({
             type="button"
             onClick={onCycleRepeat}
             aria-label={`Repeat mode: ${repeatMode}`}
-            className={`flex h-9 w-9 items-center justify-center rounded-full transition-all duration-150 hover:scale-105 active:scale-95 ${
+            className={`flex h-10 w-10 items-center justify-center rounded-2xl transition-all duration-150 hover:scale-105 active:scale-95 ${
               repeatMode !== 'off'
                 ? 'bg-accent-soft text-accent ring-1 ring-accent/30'
                 : 'text-ink-muted hover:bg-surface hover:text-ink'
@@ -415,7 +446,7 @@ export function NowPlayingOverlay({
             type="button"
             onClick={onVoteSkip}
             aria-label={hasVotedSkip ? 'Remove skip vote' : 'Vote to skip track'}
-            className={`flex h-9 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+            className={`flex h-10 items-center gap-1.5 rounded-2xl px-3 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
               hasVotedSkip
                 ? 'bg-accent-soft text-accent ring-1 ring-accent/40'
                 : controllerControlClass
@@ -429,9 +460,9 @@ export function NowPlayingOverlay({
         )}
       </div>
 
-      {/* Solid Matte Utility Dock with Volume, Sleep Timer & Options */}
+      {/* Modern Solid Matte Utility Dock with Volume, Sleep Timer & Options */}
       <div
-        className={`flex flex-wrap items-center justify-between gap-2.5 rounded-full border px-2.5 py-1.5 ${
+        className={`flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border px-2.5 py-1.5 ${
           isPureBlackBackdrop ? 'border-white/12 bg-[#14141A]' : 'border-line bg-surface'
         }`}
       >
@@ -536,23 +567,33 @@ export function NowPlayingOverlay({
       role="dialog"
       aria-modal="true"
       aria-label="Expanded Now Playing"
+      data-overlay-state={closing ? 'closing' : 'open'}
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
       onTouchCancel={handleTouchEnd}
+      onAnimationEnd={(e) => {
+        if (closing && e.target === e.currentTarget && e.animationName === 'overlayOut') {
+          onExitComplete?.();
+        }
+      }}
       style={
-        dragOffsetY > 0
-          ? {
-              transform: `translate3d(0, ${dragOffsetY}px, 0)`,
-              opacity: Math.max(0.55, 1 - dragOffsetY / 420),
-            }
-          : undefined
+        closing
+          ? ({ '--overlay-exit-from': `${exitFromY}px` } as Record<string, string>)
+          : dragOffsetY > 0
+            ? {
+                transform: `translate3d(0, ${dragOffsetY}px, 0)`,
+                opacity: Math.max(0.55, 1 - dragOffsetY / 420),
+              }
+            : undefined
       }
-      className={`animate-overlay-in fixed inset-0 z-50 flex flex-col overflow-hidden text-ink will-change-transform ${
+      className={`${
+        closing ? 'animate-overlay-out pointer-events-none' : 'animate-overlay-in'
+      } fixed inset-0 z-50 flex flex-col overflow-hidden text-ink ${
         isPureBlackBackdrop ? 'oled bg-black text-white' : 'bg-canvas'
-      } ${isDragging ? '' : 'transition-[transform,opacity] duration-200 ease-out'}`}
+      } ${isDragging ? 'will-change-transform' : ''}`}
     >
-      {/* Artwork Backdrop */}
+      {/* GPU-Light Artwork Backdrop */}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
         {backdropSrc && isFullscreen ? (
           <>
@@ -560,8 +601,8 @@ export function NowPlayingOverlay({
               src={backdropSrc}
               alt=""
               referrerPolicy="no-referrer"
-              onError={handleBackdropError}
-              className={`h-full w-full object-cover object-center transition-transform duration-1000 ease-out ${
+              decoding="sync"
+              className={`h-full w-full object-cover object-center transition-transform duration-700 ease-out ${
                 isPlaying ? 'scale-100' : 'scale-[1.03]'
               }`}
             />
@@ -574,9 +615,9 @@ export function NowPlayingOverlay({
               src={backdropSrc}
               alt=""
               referrerPolicy="no-referrer"
-              onError={handleBackdropError}
-              className={`h-full w-full object-cover object-center blur-[32px] saturate-[2.2] transition-transform duration-1000 ease-out ${
-                isPlaying ? 'scale-115 opacity-75' : 'scale-105 opacity-55'
+              decoding="sync"
+              className={`h-full w-full transform-gpu object-cover object-center blur-2xl saturate-[1.85] transition-opacity duration-500 ${
+                isPlaying ? 'scale-110 opacity-70' : 'scale-105 opacity-50'
               }`}
             />
             <div className="absolute inset-0 bg-gradient-to-b from-canvas/45 via-canvas/25 to-canvas/75 dark:from-black/45 dark:via-black/28 dark:to-black/78" />
@@ -587,13 +628,18 @@ export function NowPlayingOverlay({
               src={backdropSrc}
               alt=""
               referrerPolicy="no-referrer"
-              onError={handleBackdropError}
-              className={`h-full w-full object-cover object-center blur-[72px] saturate-[1.85] transition-transform duration-1000 ease-out ${
-                isPlaying ? 'scale-125 opacity-[0.44] dark:opacity-[0.52]' : 'scale-115 opacity-[0.28] dark:opacity-[0.34]'
+              decoding="sync"
+              className={`h-full w-full transform-gpu object-cover object-center blur-3xl saturate-[1.6] transition-opacity duration-500 ${
+                isPlaying ? 'scale-115 opacity-[0.38] dark:opacity-[0.44]' : 'scale-110 opacity-[0.24] dark:opacity-[0.28]'
               }`}
             />
-            <div className="absolute -left-24 top-1/4 h-[420px] w-[420px] rounded-full bg-accent/22 blur-[110px]" />
-            <div className="absolute -right-24 bottom-10 h-[380px] w-[380px] rounded-full bg-accent-hover/18 blur-[120px]" />
+            <div
+              className="absolute inset-0"
+              style={{
+                backgroundImage:
+                  'radial-gradient(65% 55% at 22% 24%, var(--ambient-glow-1), transparent 72%), radial-gradient(60% 50% at 82% 78%, var(--ambient-glow-2), transparent 72%)',
+              }}
+            />
             <div className="absolute inset-0 bg-gradient-to-b from-canvas/55 via-canvas/38 to-canvas/75 dark:from-canvas/48 dark:via-canvas/32 dark:to-canvas/72" />
           </>
         ) : null}
@@ -614,13 +660,13 @@ export function NowPlayingOverlay({
         </div>
       )}
 
-      {/* Top Navigation Bar */}
+      {/* Modern Top Navigation Bar */}
       <header className="relative z-10 flex min-h-16 shrink-0 items-center justify-between gap-3 px-4 pt-[env(safe-area-inset-top,0px)] sm:px-8">
         <button
           type="button"
           onClick={onClose}
           aria-label="Collapse Now Playing"
-          className={`flex h-10 w-10 items-center justify-center rounded-full border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+          className={`flex h-10 w-10 items-center justify-center rounded-2xl border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
             isFullscreen
               ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
               : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
@@ -630,7 +676,7 @@ export function NowPlayingOverlay({
         </button>
 
         <div
-          className={`flex max-w-[240px] items-center gap-2 rounded-full border px-4 py-1.5 text-center shadow-xs sm:max-w-sm ${
+          className={`flex max-w-[240px] items-center gap-2 rounded-2xl border px-3.5 py-1.5 text-center shadow-xs sm:max-w-sm ${
             isFullscreen
               ? 'border-white/18 bg-black/70 text-white'
               : 'border-line bg-panel text-ink'
@@ -640,7 +686,7 @@ export function NowPlayingOverlay({
             <EqualizerBars playing={isPlaying} size="sm" />
           </span>
           <p className="truncate text-[11px] font-bold tracking-wide">
-            {room ? `${room.name} · ${room.code}` : track.genre}
+            {room ? `${room.name} · ${room.code}` : cleanGenre || 'Now Playing'}
           </p>
         </div>
 
@@ -651,7 +697,7 @@ export function NowPlayingOverlay({
             onOpenPanel();
           }}
           aria-label={room ? 'Open room chat and queue' : 'Open playback queue'}
-          className={`flex h-10 items-center gap-2 rounded-full border px-3.5 text-xs font-bold transition-all duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-2 focus-visible:outline-accent whitespace-nowrap shrink-0 ${
+          className={`flex h-10 items-center gap-2 rounded-2xl border px-3.5 text-xs font-bold transition-all duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-2 focus-visible:outline-accent whitespace-nowrap shrink-0 ${
             isFullscreen
               ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
               : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
@@ -689,46 +735,27 @@ export function NowPlayingOverlay({
                 isPlaying ? (isBreathe ? 'animate-art-breathe' : 'scale-100') : 'scale-[0.965]'
               }`}
             >
-              {/* Layered ambient chromatic stage behind the artwork */}
+              {/* Single GPU-light ambient chromatic halo under artwork */}
               {backdropSrc && appearance.expandedBackdrop !== 'minimal' && (
-                <>
-                  <img
-                    src={backdropSrc}
-                    alt=""
-                    aria-hidden="true"
-                    referrerPolicy="no-referrer"
-                    onError={handleBackdropError}
-                    className={`pointer-events-none absolute -inset-7 -z-20 h-[calc(100%+56px)] w-[calc(100%+56px)] ${
-                      isVinyl ? 'rounded-full' : 'rounded-[48px]'
-                    } object-cover blur-[54px] saturate-[1.95] transition-opacity duration-700 ${
-                      appearance.expandedBackdrop === 'black'
-                        ? isPlaying
-                          ? 'opacity-36'
-                          : 'opacity-16'
-                        : isPlaying
-                          ? 'opacity-65'
-                          : 'opacity-30'
-                    }`}
-                  />
-                  <img
-                    src={backdropSrc}
-                    alt=""
-                    aria-hidden="true"
-                    referrerPolicy="no-referrer"
-                    onError={handleBackdropError}
-                    className={`pointer-events-none absolute inset-x-5 -bottom-6 top-8 -z-10 h-[calc(100%-8px)] w-[calc(100%-40px)] ${
-                      isVinyl ? 'rounded-full' : 'rounded-[36px]'
-                    } object-cover blur-2xl saturate-[1.8] transition-opacity duration-700 ${
-                      appearance.expandedBackdrop === 'black'
-                        ? isPlaying
-                          ? 'opacity-48'
-                          : 'opacity-22'
-                        : isPlaying
-                          ? 'opacity-78'
-                          : 'opacity-38'
-                    }`}
-                  />
-                </>
+                <img
+                  src={backdropSrc}
+                  alt=""
+                  aria-hidden="true"
+                  referrerPolicy="no-referrer"
+                  loading="eager"
+                  decoding="sync"
+                  className={`pointer-events-none absolute inset-x-4 -bottom-5 top-6 -z-10 h-[calc(100%-6px)] w-[calc(100%-32px)] transform-gpu ${
+                    isVinyl ? 'rounded-full' : 'rounded-[36px]'
+                  } object-cover blur-2xl saturate-[1.65] transition-opacity duration-300 ${
+                    appearance.expandedBackdrop === 'black'
+                      ? isPlaying
+                        ? 'opacity-42'
+                        : 'opacity-20'
+                      : isPlaying
+                        ? 'opacity-68'
+                        : 'opacity-34'
+                  }`}
+                />
               )}
               <div
                 data-testid="expanded-artwork-frame"
@@ -741,6 +768,7 @@ export function NowPlayingOverlay({
                   alt={track.title}
                   loading="eager"
                   fetchPriority="high"
+                  decoding="sync"
                   className="h-full w-full rounded-[inherit] object-cover contrast-[1.03] saturate-[1.06]"
                   iconSize={88}
                 />
@@ -787,4 +815,4 @@ export function NowPlayingOverlay({
       )}
     </div>
   );
-}
+});

@@ -527,7 +527,25 @@ async function resolveItunesPreviewUrl(sourceId: string): Promise<string | null>
 }
 
 const JIOSAAVN_API_BASE = 'https://saavn.sumit.co/api';
+const JIOSAAVN_CACHE_TTL_MS = 5 * 60_000;
 const jiosaavnStreamMap = new Map<string, { hd: string; auto: string }>();
+const saavnInFlight = new Map<string, Promise<Track[]>>();
+const saavnStaleCache = new Map<string, Track[]>();
+let saavnRateLimitedUntil = 0;
+
+function formatSaavnTracksForRequest(
+  rawTracks: Track[],
+  safeLimit: number,
+  defaultGenre: string
+): Track[] {
+  const fullLength = rawTracks.filter((t) => t.duration >= 90);
+  const pool = fullLength.length >= Math.min(safeLimit, 6) ? fullLength : rawTracks;
+  return pool.slice(0, safeLimit).map((t) =>
+    defaultGenre && defaultGenre !== 'All Genres' && t.genre !== defaultGenre
+      ? { ...t, genre: defaultGenre }
+      : t
+  );
+}
 
 async function searchJioSaavn(
   query: string,
@@ -535,36 +553,72 @@ async function searchJioSaavn(
   defaultGenre = 'Bollywood'
 ): Promise<Track[]> {
   const safeLimit = Math.min(Math.max(limit, 1), 40);
-  const cacheKey = `saavn:search:${query.toLowerCase()}:${defaultGenre}:${safeLimit}`;
+  const normalizedQuery = query.trim().toLowerCase();
+  if (!normalizedQuery) return [];
+
+  const cacheKey = `saavn:raw:${normalizedQuery}`;
   const cached = catalogCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
-    return cached.value;
+    return formatSaavnTracksForRequest(cached.value, safeLimit, defaultGenre);
   }
 
-  const url = `${JIOSAAVN_API_BASE}/search/songs?query=${encodeURIComponent(query)}&limit=40`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) {
-    throw new Error(`JioSaavn search error (${res.status})`);
+  if (Date.now() < saavnRateLimitedUntil) {
+    const stale = saavnStaleCache.get(cacheKey);
+    return stale ? formatSaavnTracksForRequest(stale, safeLimit, defaultGenre) : [];
   }
-  const json = (await res.json()) as { data?: { results?: SaavnSongRaw[] } };
-  const rawList = Array.isArray(json?.data?.results) ? json.data.results : [];
-  const mapped: Track[] = [];
-  for (const item of rawList) {
-    const resItem = mapSaavnSongToTrack(item, defaultGenre, STARTER_COVERS.electronic);
-    if (!resItem) continue;
-    jiosaavnStreamMap.set(resItem.track.sourceId, resItem.urls);
-    mapped.push(resItem.track);
+
+  const existingInFlight = saavnInFlight.get(cacheKey);
+  if (existingInFlight) {
+    const rawTracks = await existingInFlight;
+    return formatSaavnTracksForRequest(rawTracks, safeLimit, defaultGenre);
   }
-  const deduped = dedupeTracks(mapped);
-  const fullLength = deduped.filter((t) => t.duration >= 90);
-  const tracks = (fullLength.length >= Math.min(safeLimit, 6) ? fullLength : deduped).slice(
-    0,
-    safeLimit
-  );
-  if (tracks.length > 0) {
-    catalogCache.set(cacheKey, { value: tracks, expiresAt: Date.now() + CACHE_TTL_MS });
-  }
-  return tracks;
+
+  const task = (async (): Promise<Track[]> => {
+    try {
+      const url = `${JIOSAAVN_API_BASE}/search/songs?query=${encodeURIComponent(query)}&limit=40`;
+      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (res.status === 429 || res.status >= 500) {
+        if (res.status === 429) {
+          const retryAfterSec = Number(res.headers.get('retry-after'));
+          const cooldownMs =
+            Number.isFinite(retryAfterSec) && retryAfterSec > 0
+              ? Math.min(Math.max(retryAfterSec * 1000, 10_000), 60_000)
+              : 25_000;
+          saavnRateLimitedUntil = Date.now() + cooldownMs;
+        }
+        return saavnStaleCache.get(cacheKey) ?? [];
+      }
+      if (!res.ok) {
+        return saavnStaleCache.get(cacheKey) ?? [];
+      }
+      const json = (await res.json()) as { data?: { results?: SaavnSongRaw[] } };
+      const rawList = Array.isArray(json?.data?.results) ? json.data.results : [];
+      const mapped: Track[] = [];
+      for (const item of rawList) {
+        const resItem = mapSaavnSongToTrack(item, 'All Genres', STARTER_COVERS.electronic);
+        if (!resItem) continue;
+        jiosaavnStreamMap.set(resItem.track.sourceId, resItem.urls);
+        mapped.push(resItem.track);
+      }
+      const deduped = dedupeTracks(mapped);
+      if (deduped.length > 0) {
+        catalogCache.set(cacheKey, {
+          value: deduped,
+          expiresAt: Date.now() + JIOSAAVN_CACHE_TTL_MS,
+        });
+        saavnStaleCache.set(cacheKey, deduped);
+      }
+      return deduped;
+    } catch {
+      return saavnStaleCache.get(cacheKey) ?? [];
+    } finally {
+      saavnInFlight.delete(cacheKey);
+    }
+  })();
+
+  saavnInFlight.set(cacheKey, task);
+  const rawTracks = await task;
+  return formatSaavnTracksForRequest(rawTracks, safeLimit, defaultGenre);
 }
 
 async function fetchJioSaavnTrending(
@@ -1488,7 +1542,7 @@ app.get('/api/tracks/trending', async (req: Request, res: Response) => {
       return;
     }
   } catch (err) {
-    console.error('JioSaavn trending fetch failed:', err);
+    console.warn('JioSaavn trending unavailable, falling back:', err);
   }
   try {
     const ytTracks = await fetchYouTubeTrending(genre, limit, parsedSeed, excludeIds);
@@ -1497,19 +1551,33 @@ app.get('/api/tracks/trending', async (req: Request, res: Response) => {
       return;
     }
   } catch (err) {
-    console.error('YouTube Music trending fallback failed:', err);
+    console.warn('YouTube Music trending fallback unavailable:', err);
   }
   try {
     const fallbackTracks = await fetchAudiusTrending(genre, limit);
+    if (fallbackTracks.length > 0) {
+      res.json({
+        tracks:
+          parsedSeed !== undefined
+            ? rotateFreshTracks({ tracks: fallbackTracks, seenIds: excludeIds, seed: parsedSeed, limit })
+            : fallbackTracks,
+      });
+      return;
+    }
+  } catch (err) {
+    console.warn('Audius trending fallback unavailable:', err);
+  }
+  try {
+    const itunesQuery = getSaavnGenreQueries(genre)[0] || 'top hits';
+    const itunesTracks = await searchItunes(itunesQuery, limit);
     res.json({
       tracks:
         parsedSeed !== undefined
-          ? rotateFreshTracks({ tracks: fallbackTracks, seenIds: excludeIds, seed: parsedSeed, limit })
-          : fallbackTracks,
+          ? rotateFreshTracks({ tracks: itunesTracks, seenIds: excludeIds, seed: parsedSeed, limit })
+          : itunesTracks,
     });
-  } catch (err) {
-    console.error('Audius trending fallback failed:', err);
-    res.status(502).json({ error: 'Unable to load trending tracks right now.' });
+  } catch {
+    res.json({ tracks: [] });
   }
 });
 

@@ -9,12 +9,14 @@ import {
 import { ACCENT_THEMES, type AccentThemeId } from '../lib/theme';
 import type { AudioQualityMode } from '../lib/youtube';
 import type { ThemeMode } from '../lib/format';
-import type {
-  AppearanceSettings,
-  ArtworkLayout,
-  ArtworkMotion,
-  ExpandedArtworkSize,
-  ExpandedBackdrop,
+import {
+  PALETTE_STYLE_OPTIONS,
+  SLIDER_STYLE_OPTIONS,
+  type AppearanceSettings,
+  type ArtworkLayout,
+  type ArtworkMotion,
+  type ExpandedArtworkSize,
+  type ExpandedBackdrop,
 } from '../lib/appearance';
 
 interface NowPlayingOptionsMenuProps {
@@ -235,6 +237,28 @@ export function NowPlayingOptionsMenu({
                 </button>
               ))}
             </div>
+
+            <p className="px-1 pt-1 text-[10px] font-bold uppercase tracking-wider text-ink-subtle">
+              Seek Slider Style
+            </p>
+            <div className="grid grid-cols-3 gap-1 rounded-2xl bg-surface p-1">
+              {SLIDER_STYLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={appearance.sliderStyle === opt.id}
+                  onClick={() => onChangeAppearance({ sliderStyle: opt.id })}
+                  className={`rounded-xl px-1.5 py-1 text-[10.5px] font-semibold transition-all ${
+                    appearance.sliderStyle === opt.id
+                      ? 'glass-tab-active text-accent'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Audio Quality & Equalizer */}
@@ -331,6 +355,28 @@ export function NowPlayingOptionsMenu({
                   </button>
                 );
               })}
+            </div>
+
+            <p className="px-1 pt-1.5 text-[10px] font-bold uppercase tracking-wider text-ink-subtle">
+              Palette Style
+            </p>
+            <div className="grid grid-cols-3 gap-1 rounded-2xl bg-surface p-1">
+              {PALETTE_STYLE_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={appearance.paletteStyle === opt.id}
+                  onClick={() => onChangeAppearance({ paletteStyle: opt.id })}
+                  className={`rounded-xl px-1.5 py-1 text-[10.5px] font-semibold transition-all ${
+                    appearance.paletteStyle === opt.id
+                      ? 'glass-tab-active text-accent'
+                      : 'text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
             </div>
           </div>
         </div>

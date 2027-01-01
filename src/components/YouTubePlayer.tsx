@@ -126,6 +126,7 @@ export function YouTubePlayer({
   const lastSeekNonceRef = useRef<number | null>(null);
   const lastResumeNudgeMsRef = useRef(0);
   const endedReportedForIdRef = useRef<string | null>(null);
+  const lastSeekAtMsRef = useRef(0);
 
   const propsRef = useRef({
     videoId,
@@ -192,16 +193,24 @@ export function YouTubePlayer({
               const p = e.target;
               const currentTargetId = propsRef.current.videoId;
 
-              // If user already switched to a non-YouTube track or paused/cleared before ready fired,
-              // stop immediately so old YouTube audio NEVER blends with <audio>.
+              // If user already switched to a non-YouTube track before ready fired,
+              // destroy immediately so old YouTube audio NEVER blends with <audio>.
               if (!currentTargetId) {
                 loadedVideoIdRef.current = null;
+                readyRef.current = false;
                 try {
                   p.mute();
                   p.pauseVideo();
                   p.stopVideo();
+                  p.destroy();
                 } catch {
                   // Ignore
+                }
+                if (playerRef.current === p) {
+                  playerRef.current = null;
+                }
+                if (containerRef.current) {
+                  containerRef.current.innerHTML = '';
                 }
                 return;
               }
@@ -311,20 +320,27 @@ export function YouTubePlayer({
   // Unified load / swap / play / pause controller so loadVideoById and playVideo never collide
   useEffect(() => {
     const p = playerRef.current;
-    if (!p || !readyRef.current) return;
-
     if (!videoId) {
       loadedVideoIdRef.current = null;
       endedReportedForIdRef.current = null;
-      try {
-        p.mute();
-        p.pauseVideo();
-        p.stopVideo();
-      } catch {
-        // Ignore
+      readyRef.current = false;
+      if (p) {
+        try {
+          p.mute();
+          p.pauseVideo();
+          p.stopVideo();
+          p.destroy();
+        } catch {
+          // Ignore
+        }
+        playerRef.current = null;
+      }
+      if (containerRef.current) {
+        containerRef.current.innerHTML = '';
       }
       return;
     }
+    if (!p || !readyRef.current) return;
 
     const qualityHint = audioQuality === 'hd' ? 'hd1080' : 'default';
     try {
@@ -377,6 +393,7 @@ export function YouTubePlayer({
     if (!p || !readyRef.current || !videoId || !seekRequest) return;
     if (lastSeekNonceRef.current === seekRequest.nonce) return;
     lastSeekNonceRef.current = seekRequest.nonce;
+    lastSeekAtMsRef.current = Date.now();
     try {
       p.seekTo(Math.max(0, seekRequest.seconds), true);
     } catch {
@@ -389,6 +406,7 @@ export function YouTubePlayer({
     let playIntentSinceMs = isPlaying && videoId ? Date.now() : 0;
     let nudgedForIntent = false;
     let stalledReported = false;
+    let seenSeekAtMs = lastSeekAtMsRef.current;
 
     const timer = window.setInterval(() => {
       const p = playerRef.current;
@@ -404,6 +422,11 @@ export function YouTubePlayer({
           return;
         }
         if (loadedVideoIdRef.current !== videoId) return;
+        if (lastSeekAtMsRef.current !== seenSeekAtMs) {
+          seenSeekAtMs = lastSeekAtMsRef.current;
+          playIntentSinceMs = Date.now();
+          nudgedForIntent = false;
+        }
         if (state === 1) {
           playIntentSinceMs = 0;
           nudgedForIntent = false;
@@ -416,19 +439,22 @@ export function YouTubePlayer({
           if (Number.isFinite(dur) && dur > 0) {
             propsRef.current.onDurationChange(dur);
           }
+        } else if (state === 3) {
+          // Actively buffering (e.g. after moving seek bar) — give buffer breathing room without fallback swap
+          playIntentSinceMs = Date.now();
         } else if (state === 0 && endedReportedForIdRef.current !== videoId) {
           endedReportedForIdRef.current = videoId;
           propsRef.current.onEnded();
         } else if (propsRef.current.isPlaying && playIntentSinceMs > 0 && !stalledReported) {
           const waitedMs = Date.now() - playIntentSinceMs;
-          if (waitedMs > 1400 && !nudgedForIntent && state !== 3) {
+          if (waitedMs > 1400 && !nudgedForIntent) {
             nudgedForIntent = true;
             try {
               p.playVideo();
             } catch {
               // Ignore nudge failure
             }
-          } else if (waitedMs > 4200) {
+          } else if (waitedMs > 4200 && Date.now() - lastSeekAtMsRef.current > 3500) {
             stalledReported = true;
             if (state === 2) {
               propsRef.current.onAutoplayBlocked(true);

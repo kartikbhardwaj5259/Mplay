@@ -35,6 +35,8 @@ import {
 import { ACCENT_THEMES, getAccentThemeOption, type AccentThemeId } from '../lib/theme';
 import {
   DEFAULT_APPEARANCE_SETTINGS,
+  PALETTE_STYLE_OPTIONS,
+  SLIDER_STYLE_OPTIONS,
   type AppearanceSettings,
   type ArtworkLayout,
   type ArtworkMotion,
@@ -43,12 +45,15 @@ import {
   type ExpandedArtworkSize,
   type ExpandedBackdrop,
   type ExpandedCorners,
+  type FontFamilyMode,
   type FontScale,
   type FontWeightMode,
   type GlassIntensity,
   type ListDensity,
   type MiniPlayerBg,
   type MiniPlayerShape,
+  type PaletteStyle,
+  type SliderStyle,
   type UiMotion,
 } from '../lib/appearance';
 import { EQUALIZER_PRESETS, type EqualizerSettings } from '../lib/equalizer';
@@ -265,6 +270,7 @@ export function SettingsView({
     appearance.glassIntensity === DEFAULT_APPEARANCE_SETTINGS.glassIntensity &&
     appearance.artworkLayout === DEFAULT_APPEARANCE_SETTINGS.artworkLayout &&
     appearance.density === DEFAULT_APPEARANCE_SETTINGS.density &&
+    appearance.fontFamily === DEFAULT_APPEARANCE_SETTINGS.fontFamily &&
     appearance.fontScale === DEFAULT_APPEARANCE_SETTINGS.fontScale &&
     appearance.fontWeight === DEFAULT_APPEARANCE_SETTINGS.fontWeight &&
     appearance.cardCorners === DEFAULT_APPEARANCE_SETTINGS.cardCorners &&
@@ -281,11 +287,17 @@ export function SettingsView({
     appearance.miniPlayerBg === DEFAULT_APPEARANCE_SETTINGS.miniPlayerBg &&
     appearance.miniPlayerShape === DEFAULT_APPEARANCE_SETTINGS.miniPlayerShape &&
     appearance.miniPlayerSeekRing === DEFAULT_APPEARANCE_SETTINGS.miniPlayerSeekRing &&
-    appearance.miniPlayerCompact === DEFAULT_APPEARANCE_SETTINGS.miniPlayerCompact;
+    appearance.miniPlayerCompact === DEFAULT_APPEARANCE_SETTINGS.miniPlayerCompact &&
+    appearance.sliderStyle === DEFAULT_APPEARANCE_SETTINGS.sliderStyle &&
+    appearance.paletteStyle === DEFAULT_APPEARANCE_SETTINGS.paletteStyle;
 
   const deckSummaries = useMemo<Record<SettingsDeckId, string>>(() => {
     const themeLabel = theme === 'oled' ? 'Pure Black' : theme === 'dark' ? 'Dark' : 'Light';
     const accentLabel = getAccentThemeOption(accentTheme).label;
+    const paletteLabel =
+      PALETTE_STYLE_OPTIONS.find((p) => p.id === appearance.paletteStyle)?.label ?? 'Modern';
+    const sliderLabel =
+      SLIDER_STYLE_OPTIONS.find((s) => s.id === appearance.sliderStyle)?.label ?? 'Squeezy';
     const miniBgLabel =
       appearance.miniPlayerBg === 'hd-art'
         ? 'HD Art'
@@ -298,6 +310,7 @@ export function SettingsView({
         ? 'Custom'
         : (EQUALIZER_PRESETS.find((p) => p.id === equalizer.preset)?.label ?? 'Flat');
     const eqSummary = equalizer.enabled ? `${eqPresetLabel} · On` : 'Off';
+    const fontFamilyLabel = appearance.fontFamily === 'roboto' ? 'Roboto' : 'Phone Font';
     const fontWeightLabel =
       appearance.fontWeight === 'heavy'
         ? 'Heavy'
@@ -314,19 +327,22 @@ export function SettingsView({
     const volLabel = isMuted ? 'Muted' : `${Math.round(volume * 100)}%`;
 
     return {
-      theme: `${themeLabel} · ${accentLabel}`,
-      players: `${miniBgLabel} · ${expSizeLabel}`,
+      theme: `${themeLabel} · ${paletteLabel} · ${accentLabel}`,
+      players: `${miniBgLabel} · ${sliderLabel} · ${expSizeLabel}`,
       equalizer: eqSummary,
-      display: `Roboto ${fontWeightLabel} · ${motionLabel}`,
+      display: `${fontFamilyLabel} ${fontWeightLabel} · ${motionLabel}`,
       playback: `${searchSourceLabel} · ${qualityLabel} · ${volLabel}`,
       account: `${profile.name} · v${APP_VERSION}`,
     };
   }, [
     accentTheme,
     appearance.expandedArtworkSize,
+    appearance.fontFamily,
     appearance.fontWeight,
     appearance.miniPlayerBg,
+    appearance.paletteStyle,
     appearance.reducedMotion,
+    appearance.sliderStyle,
     appearance.uiMotion,
     audioQuality,
     equalizer.enabled,
@@ -532,6 +548,40 @@ export function SettingsView({
                         {selected && <Check size={10} strokeWidth={3} />}
                       </span>
                       <span className="hidden sm:inline">{option.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-line pt-4">
+              <div>
+                <p className="text-sm font-bold text-ink">Palette Style</p>
+                <p className="text-xs text-ink-muted">
+                  Switch between Modern, Expressive, Monochrome, Dynamic (song artwork), Vibrant, or Pastel palettes.
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label="Palette style"
+                className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:max-w-[540px]"
+              >
+                {PALETTE_STYLE_OPTIONS.map((item: { id: PaletteStyle; label: string; description: string }) => {
+                  const selected = appearance.paletteStyle === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => onChangeAppearance({ paletteStyle: item.id })}
+                      className={`flex flex-col items-start rounded-2xl border px-3 py-2 text-left transition-all ${
+                        selected
+                          ? 'border-accent bg-accent-soft text-accent'
+                          : 'border-line bg-panel/70 text-ink-muted hover:border-line-strong hover:text-ink'
+                      }`}
+                    >
+                      <span className="text-xs font-bold">{item.label}</span>
+                      <span className="mt-0.5 text-[10.5px] opacity-80">{item.description}</span>
                     </button>
                   );
                 })}
@@ -910,6 +960,37 @@ export function SettingsView({
               </div>
             </div>
 
+            <div className="flex flex-col gap-3 border-t border-line pt-4">
+              <div>
+                <p className="text-sm font-bold text-ink">Expanded Seek Slider Style</p>
+                <p className="text-xs text-ink-muted">
+                  Choose Squeezy (default), Slim, animated Wavy, Standard, or Buffer progress bar.
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label="Expanded seek slider style"
+                className="inline-flex flex-wrap items-center gap-1 rounded-2xl bg-surface p-1 self-start"
+              >
+                {SLIDER_STYLE_OPTIONS.map((item: { id: SliderStyle; label: string; description: string }) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={appearance.sliderStyle === item.id}
+                    title={item.description}
+                    onClick={() => onChangeAppearance({ sliderStyle: item.id })}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                      appearance.sliderStyle === item.id
+                        ? 'glass-tab-active text-accent'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <p className="text-sm font-bold text-ink">Show Audio Quality Badge</p>
@@ -955,8 +1036,41 @@ export function SettingsView({
                 UI, Display & Typography
               </h2>
               <p className="text-xs text-ink-muted">
-                Customize corner shapes, Roboto font weight, navigation dock, text scale, and list spacing.
+                Choose your phone font or Roboto, corner shapes, font weight, navigation dock, text scale, and list spacing.
               </p>
+            </div>
+
+            <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <p className="text-sm font-bold text-ink">App Font</p>
+                <p className="text-xs text-ink-muted">
+                  Use your phone&apos;s system font (default) or switch to Roboto across the app.
+                </p>
+              </div>
+              <div
+                role="group"
+                aria-label="App font family"
+                className="inline-flex items-center gap-1 rounded-full bg-surface p-1 self-start sm:self-auto"
+              >
+                {([
+                  { id: 'system', label: 'Phone Font' },
+                  { id: 'roboto', label: 'Roboto' },
+                ] as Array<{ id: FontFamilyMode; label: string }>).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    aria-pressed={appearance.fontFamily === item.id}
+                    onClick={() => onChangeAppearance({ fontFamily: item.id })}
+                    className={`rounded-full px-3 py-1.5 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
+                      appearance.fontFamily === item.id
+                        ? 'glass-tab-active text-accent'
+                        : 'text-ink-muted hover:text-ink'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
@@ -995,14 +1109,14 @@ export function SettingsView({
 
             <div className="flex flex-col gap-3 border-t border-line pt-4 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <p className="text-sm font-bold text-ink">Roboto Font Weight</p>
+                <p className="text-sm font-bold text-ink">Font Weight</p>
                 <p className="text-xs text-ink-muted">
                   Tune overall typeface thickness across headings and track lists.
                 </p>
               </div>
               <div
                 role="group"
-                aria-label="Roboto font weight"
+                aria-label="Font weight"
                 className="inline-flex items-center gap-1 rounded-full bg-surface p-1 self-start sm:self-auto"
               >
                 {([
@@ -1184,7 +1298,7 @@ export function SettingsView({
               <div>
                 <p className="text-sm font-bold text-ink">Text Size</p>
                 <p className="text-xs text-ink-muted">
-                  Scale Roboto typography for easier reading or a tighter dashboard feel.
+                  Scale app typography for easier reading or a tighter dashboard feel.
                 </p>
               </div>
               <div

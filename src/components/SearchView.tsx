@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Search, X } from 'lucide-react';
 import type { Track } from '../types/music';
 import {
@@ -31,7 +31,7 @@ interface SearchViewProps {
   onSelectArtist: (artistName: string) => void;
 }
 
-export function SearchView({
+export const SearchView = memo(function SearchView({
   searchQuery,
   searchHistory,
   searchResults,
@@ -284,4 +284,4 @@ export function SearchView({
       )}
     </div>
   );
-}
+});

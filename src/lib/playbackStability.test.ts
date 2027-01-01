@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   classifyAudioPauseEvent,
+  clampSeekSeconds,
+  evaluateWatchdogAction,
   getActiveAudioEngine,
   isSafeAudioHandoffMatch,
   resolvePlaybackErrorAction,
@@ -205,3 +207,67 @@ test('shouldAttemptYoutubeBackgroundHandoff triggers only for playing solo youtu
     false
   );
 });
+
+test('clampSeekSeconds clamps negative, NaN, and over-duration seeks cleanly', () => {
+  assert.equal(clampSeekSeconds(-12, 200), 0);
+  assert.equal(clampSeekSeconds(NaN, 200), 0);
+  assert.equal(clampSeekSeconds(250, 200), 200);
+  assert.equal(clampSeekSeconds(72.5, 200), 72.5);
+});
+
+test('evaluateWatchdogAction resumes paused streams and recovers stalled buffering streams', () => {
+  assert.deepEqual(
+    evaluateWatchdogAction({
+      isPlaying: true,
+      engine: 'html-audio',
+      audioPaused: true,
+      audioEnded: false,
+      audioSeeking: false,
+      hasSrc: true,
+      readyState: 4,
+      currentTime: 22,
+      lastObservedTime: 22,
+      stalledTicks: 0,
+      suppressedUntilMs: 0,
+      nowMs: 5000,
+    }),
+    { action: 'resume-play', nextStalledTicks: 0 }
+  );
+
+  assert.deepEqual(
+    evaluateWatchdogAction({
+      isPlaying: true,
+      engine: 'html-audio',
+      audioPaused: false,
+      audioEnded: false,
+      audioSeeking: false,
+      hasSrc: true,
+      readyState: 2,
+      currentTime: 22,
+      lastObservedTime: 22,
+      stalledTicks: 1,
+      suppressedUntilMs: 0,
+      nowMs: 5000,
+    }),
+    { action: 'recover-buffer', nextStalledTicks: 0 }
+  );
+
+  assert.deepEqual(
+    evaluateWatchdogAction({
+      isPlaying: true,
+      engine: 'html-audio',
+      audioPaused: false,
+      audioEnded: false,
+      audioSeeking: true,
+      hasSrc: true,
+      readyState: 2,
+      currentTime: 22,
+      lastObservedTime: 22,
+      stalledTicks: 2,
+      suppressedUntilMs: 0,
+      nowMs: 5000,
+    }),
+    { action: 'none', nextStalledTicks: 0 }
+  );
+});
+

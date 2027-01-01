@@ -1,7 +1,13 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { Disc3 } from 'lucide-react';
 import { COVER_JAZZ } from '../lib/format';
-import { getNextYouTubeThumbFallback } from '../lib/youtube';
+import {
+  getResolvedArtworkUrl,
+  isArtworkFailed,
+  isArtworkWarm,
+  markArtworkLoaded,
+  warmSingleArtwork,
+} from '../lib/artworkPreload';
 
 interface CoverArtProps {
   src: string;
@@ -10,6 +16,7 @@ interface CoverArtProps {
   iconSize?: number;
   loading?: 'lazy' | 'eager';
   fetchPriority?: 'high' | 'auto' | 'low';
+  decoding?: 'async' | 'sync' | 'auto';
 }
 
 export const CoverArt = memo(function CoverArt({
@@ -17,36 +24,67 @@ export const CoverArt = memo(function CoverArt({
   alt,
   className = '',
   iconSize = 20,
-  loading = 'lazy',
-  fetchPriority = 'auto',
+  loading = 'eager',
+  fetchPriority = 'high',
 }: CoverArtProps) {
-  const [activeSrc, setActiveSrc] = useState(src);
-  const [failed, setFailed] = useState(false);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const needsEdgeCrop = activeSrc === COVER_JAZZ;
+  const initialResolved = getResolvedArtworkUrl(src);
+  const [activeSrc, setActiveSrc] = useState(initialResolved);
+  const [ready, setReady] = useState(() =>
+    Boolean(initialResolved && (isArtworkWarm(initialResolved) || typeof Image === 'undefined')),
+  );
+  const [failed, setFailed] = useState(() =>
+    Boolean(initialResolved && isArtworkFailed(initialResolved)),
+  );
 
-  const handleImageError = () => {
-    const nextFallback = getNextYouTubeThumbFallback(activeSrc);
-    if (nextFallback && nextFallback !== activeSrc) {
-      setActiveSrc(nextFallback);
+  useEffect(() => {
+    const resolved = getResolvedArtworkUrl(src);
+    if (!resolved) {
+      setActiveSrc('');
+      setReady(false);
+      setFailed(false);
       return;
     }
-    setFailed(true);
-  };
 
-  useEffect(() => {
-    setActiveSrc(src);
+    if (isArtworkFailed(resolved)) {
+      setActiveSrc('');
+      setReady(false);
+      setFailed(true);
+      return;
+    }
+
+    if (isArtworkWarm(resolved) || typeof Image === 'undefined') {
+      setActiveSrc(resolved);
+      setReady(true);
+      setFailed(false);
+      return;
+    }
+
+    // Load & decode completely off-DOM before displaying so artwork never pops/loads progressively in front of the user
+    let cancelled = false;
+    setReady(false);
     setFailed(false);
+    setActiveSrc(resolved);
+
+    void warmSingleArtwork(resolved).then((workingUrl) => {
+      if (cancelled) return;
+      if (!workingUrl) {
+        setFailed(true);
+        setReady(false);
+        return;
+      }
+      setActiveSrc(workingUrl);
+      setReady(true);
+      setFailed(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [src]);
 
-  useEffect(() => {
-    if (imgRef.current?.complete && imgRef.current.naturalWidth === 0 && activeSrc) {
-      handleImageError();
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSrc]);
+  const needsEdgeCrop = activeSrc === COVER_JAZZ;
 
-  if (!activeSrc || failed) {
+  if (!src || failed) {
     return (
       <div
         className={`relative flex items-center justify-center overflow-hidden bg-surface text-ink-subtle ${className}`}
@@ -61,17 +99,31 @@ export const CoverArt = memo(function CoverArt({
     );
   }
 
+  if (!ready || !activeSrc) {
+    return (
+      <div
+        className={`relative flex items-center justify-center overflow-hidden bg-surface text-ink-subtle ${className}`}
+        aria-label={alt}
+      >
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-[radial-gradient(circle_at_35%_30%,var(--color-accent-soft-hex),transparent_68%)]"
+        />
+        <Disc3 size={iconSize} strokeWidth={1.4} className="relative opacity-35" />
+      </div>
+    );
+  }
+
   return (
     <div className={`relative overflow-hidden bg-surface ${className}`}>
       <img
-        ref={imgRef}
         src={activeSrc}
         alt={alt}
         referrerPolicy="no-referrer"
         loading={loading}
         fetchPriority={fetchPriority}
-        decoding="async"
-        onError={handleImageError}
+        decoding="sync"
+        onLoad={() => markArtworkLoaded(activeSrc, src)}
         className={`h-full w-full object-cover ${needsEdgeCrop ? 'scale-[1.12]' : ''}`}
       />
     </div>

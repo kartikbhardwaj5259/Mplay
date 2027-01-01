@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -17,6 +17,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { GENRE_SECTIONS, type GenreArtworkItem, type GenreIconKey } from '../lib/discovery';
+import {
+  getResolvedArtworkUrl,
+  isArtworkWarm,
+  warmArtworkUrls,
+} from '../lib/artworkPreload';
+import { CoverArt } from './CoverArt';
 
 interface GenreShelfProps {
   selectedGenre: string;
@@ -65,8 +71,16 @@ export const GenreShelf = memo(function GenreShelf({
 }: GenreShelfProps) {
   const [expanded, setExpanded] = useState(false);
   const [page, setPage] = useState(0);
-  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
+  const [brokenImages] = useState<Record<string, boolean>>({});
   const totalPages = Math.ceil(GENRE_SECTIONS.length / PAGE_SIZE);
+
+  useEffect(() => {
+    if (!thumbnails) return;
+    warmArtworkUrls(
+      Object.values(thumbnails).map((item) => item?.artworkUrl),
+      20,
+    );
+  }, [thumbnails]);
 
   const visibleGenres = expanded
     ? GENRE_SECTIONS
@@ -130,7 +144,9 @@ export const GenreShelf = memo(function GenreShelf({
         {visibleGenres.map((genre, index) => {
           const isActive = selectedGenre === genre.id;
           const thumb = thumbnails?.[genre.id];
-          const hasArtwork = Boolean(thumb?.artworkUrl) && !brokenImages[genre.id];
+          const resolvedThumbUrl = thumb?.artworkUrl ? getResolvedArtworkUrl(thumb.artworkUrl) : '';
+          const hasArtwork = Boolean(resolvedThumbUrl) && !brokenImages[genre.id];
+          const warmAmbientBg = Boolean(resolvedThumbUrl) && isArtworkWarm(resolvedThumbUrl);
           const cardTitle = thumb?.title
             ? `${genre.label} — ${thumb.title}${thumb.artist ? ` by ${thumb.artist}` : ''}`
             : genre.label;
@@ -155,14 +171,16 @@ export const GenreShelf = memo(function GenreShelf({
                 className={`absolute inset-0 bg-gradient-to-br ${genre.gradient} opacity-95`}
               />
 
-              {/* Subtle full-bleed atmospheric blur of the famous artwork */}
-              {hasArtwork && thumb && (
+              {/* Subtle full-bleed atmospheric artwork (rendered only once decoded) */}
+              {warmAmbientBg && (
                 <img
-                  src={thumb.artworkUrl}
+                  src={resolvedThumbUrl}
                   alt=""
                   aria-hidden="true"
-                  loading="lazy"
-                  className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-35 mix-blend-overlay blur-[2px] transition-transform duration-300 group-hover:scale-125"
+                  referrerPolicy="no-referrer"
+                  loading="eager"
+                  decoding="sync"
+                  className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover opacity-35 mix-blend-overlay transition-transform duration-300 group-hover:scale-125"
                 />
               )}
 
@@ -178,17 +196,11 @@ export const GenreShelf = memo(function GenreShelf({
                   aria-hidden="true"
                   className="pointer-events-none absolute right-1.5 top-1/2 h-[72px] w-[72px] -translate-y-1/2 rotate-[7deg] overflow-hidden rounded-lg border border-white/35 bg-black/20 shadow-xl transition-all duration-300 group-hover:rotate-[2deg] group-hover:scale-105 sm:right-2.5 sm:h-[92px] sm:w-[92px]"
                 >
-                  <img
-                    src={thumb.artworkUrl}
+                  <CoverArt
+                    src={resolvedThumbUrl}
                     alt={`${genre.label} featured artwork`}
-                    referrerPolicy="no-referrer"
-                    loading="lazy"
-                    onError={() =>
-                      setBrokenImages((prev) =>
-                        prev[genre.id] ? prev : { ...prev, [genre.id]: true }
-                      )
-                    }
-                    className="h-full w-full object-cover"
+                    className="h-full w-full"
+                    iconSize={22}
                   />
                 </div>
               ) : (

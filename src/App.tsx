@@ -149,6 +149,8 @@ import {
 } from './lib/mobileCatalog';
 import {
   classifyAudioPauseEvent,
+  clampSeekSeconds,
+  evaluateWatchdogAction,
   getActiveAudioEngine,
   resolvePlaybackErrorAction,
   shouldApplyPlaybackEpoch,
@@ -163,6 +165,19 @@ import {
   syncNativeMediaState,
   upgradeArtworkToHd,
 } from './lib/nativeMediaControls';
+import {
+  computeDynamicPaletteTokens,
+  sampleArtworkPalette,
+  warmArtworkBatch,
+  warmArtworkUrls,
+} from './lib/artworkPreload';
+import {
+  getPlaybackClockSnapshot,
+  setPlaybackClockBuffered,
+  setPlaybackClockDuration,
+  setPlaybackClockTime,
+  subscribePlaybackClock,
+} from './lib/playbackClock';
 import {
   createWebAudioEqualizer,
   loadEqualizerSettings,
@@ -242,6 +257,8 @@ export default function App() {
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [mobileRightOpen, setMobileRightOpen] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
+  const [nowPlayingMounted, setNowPlayingMounted] = useState(false);
+  const nowPlayingCloseTimerRef = useRef<number | null>(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
   const [selectedArtistName, setSelectedArtistName] = useState<string | null>(null);
@@ -348,12 +365,8 @@ export default function App() {
   const [reactions, setReactions] = useState<RoomReaction[]>([]);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
 
-  // Audio playback clock & YouTube seek controller
-  const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState(0);
+  // YouTube seek controller (time/duration/buffer live in playbackClock external store to avoid App re-renders)
   const [ytSeekRequest, setYtSeekRequest] = useState<{ seconds: number; nonce: number } | null>(null);
-  const currentTimeRef = useRef(0);
-  currentTimeRef.current = currentTime;
   const ytSeekNonceRef = useRef(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -375,6 +388,7 @@ export default function App() {
   const lastRecoveryAttemptMsRef = useRef(0);
   const suppressAudioPauseUntilRef = useRef(0);
   const hasStartedAudioRef = useRef(false);
+  const prewarmedFallbackRef = useRef<Map<string, { track: Track; src: string }>>(new Map());
   const audioQualityRef = useRef<AudioQualityMode>(audioQuality);
   audioQualityRef.current = audioQuality;
   const pendingRoomJoinRef = useRef<string | null>(null);
@@ -405,6 +419,67 @@ export default function App() {
   const isPlaying = activeRoom ? activeRoom.playback.isPlaying : soloPlaying;
   const isHost = Boolean(activeRoom && activeRoom.hostId === profile.id);
   const canControl = !activeRoom || !activeRoom.hostOnlyControls || isHost;
+
+  // Dynamic artwork-reactive palette tokens when Palette Style === 'dynamic'
+  useEffect(() => {
+    const root = document.documentElement;
+    const clearDynamicVars = () => {
+      root.style.removeProperty('--dynamic-accent-light');
+      root.style.removeProperty('--dynamic-accent-hover-light');
+      root.style.removeProperty('--dynamic-accent-soft-light');
+      root.style.removeProperty('--dynamic-accent-dark');
+      root.style.removeProperty('--dynamic-accent-hover-dark');
+      root.style.removeProperty('--dynamic-accent-soft-dark');
+      root.style.removeProperty('--dynamic-glow-1');
+      root.style.removeProperty('--dynamic-glow-2');
+    };
+    if (appearance.paletteStyle !== 'dynamic') {
+      clearDynamicVars();
+      return;
+    }
+
+    const applyTokens = (tokens: ReturnType<typeof computeDynamicPaletteTokens>) => {
+      root.style.setProperty('--dynamic-accent-light', tokens.accentLight);
+      root.style.setProperty('--dynamic-accent-hover-light', tokens.accentHoverLight);
+      root.style.setProperty('--dynamic-accent-soft-light', tokens.accentSoftLight);
+      root.style.setProperty('--dynamic-accent-dark', tokens.accentDark);
+      root.style.setProperty('--dynamic-accent-hover-dark', tokens.accentHoverDark);
+      root.style.setProperty('--dynamic-accent-soft-dark', tokens.accentSoftDark);
+      root.style.setProperty('--dynamic-glow-1', tokens.glow1);
+      root.style.setProperty('--dynamic-glow-2', tokens.glow2);
+    };
+
+    const seed = currentTrack
+      ? `${currentTrack.artworkUrl}|${currentTrack.title}|${currentTrack.artist}`
+      : 'mplay-dynamic';
+    applyTokens(computeDynamicPaletteTokens(seed));
+
+    if (!currentTrack?.artworkUrl) return;
+    let cancelled = false;
+    void sampleArtworkPalette(currentTrack.artworkUrl, seed).then((sampled) => {
+      if (!cancelled) applyTokens(sampled);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [appearance.paletteStyle, currentTrack]);
+
+  useEffect(() => {
+    setPlaybackClockBuffered(0);
+  }, [currentTrack?.id]);
+
+  // Warm artwork cache ahead of time so covers paint instantly without blocking the UI thread
+  const queueTracksForWarm = activeRoom ? activeRoom.queue : soloQueue;
+  useEffect(() => {
+    const urls: Array<string | null | undefined> = [
+      currentTrack?.artworkUrl,
+      ...queueTracksForWarm.slice(0, 5).map((t) => t.artworkUrl),
+      ...trendingTracks.slice(0, 12).map((t) => t.artworkUrl),
+      ...searchResults.slice(0, 10).map((t) => t.artworkUrl),
+      ...Object.values(genreThumbnails).map((g) => g?.artworkUrl),
+    ];
+    warmArtworkUrls(urls, 22);
+  }, [currentTrack?.artworkUrl, genreThumbnails, queueTracksForWarm, searchResults, trendingTracks]);
   const isPlayingRef = useRef(isPlaying);
   isPlayingRef.current = isPlaying;
   const soloPlayingRef = useRef(soloPlaying);
@@ -485,8 +560,8 @@ export default function App() {
         audio.removeAttribute('src');
         audio.load();
         loadedTrackIdRef.current = null;
-        setCurrentTime(0);
-        setDuration(0);
+        setPlaybackClockTime(0);
+        setPlaybackClockDuration(0);
         setAutoplayBlocked(false);
         return;
       }
@@ -507,8 +582,8 @@ export default function App() {
         audio.removeAttribute('src');
         audio.load();
         loadedTrackIdRef.current = null;
-        setDuration(track.duration);
-        setCurrentTime(targetPos);
+        setPlaybackClockDuration(track.duration);
+        setPlaybackClockTime(targetPos);
         setAutoplayBlocked(false);
         if (forceSeek || targetPos > 1.5) {
           ytSeekNonceRef.current += 1;
@@ -552,7 +627,7 @@ export default function App() {
             }
           }
         }
-        setCurrentTime(targetPos);
+        setPlaybackClockTime(targetPos);
 
         if (playback.isPlaying) {
           eqEngineRef.current?.resume();
@@ -614,8 +689,8 @@ export default function App() {
       audio.removeAttribute('src');
       audio.load();
       loadedTrackIdRef.current = null;
-      setCurrentTime(0);
-      setDuration(0);
+      setPlaybackClockTime(0);
+      setPlaybackClockDuration(0);
       return;
     }
 
@@ -627,14 +702,33 @@ export default function App() {
       audio.removeAttribute('src');
       audio.load();
       loadedTrackIdRef.current = null;
-      setDuration(soloTrack.duration);
-      setCurrentTime(0);
+      setPlaybackClockDuration(soloTrack.duration);
+      setPlaybackClockTime(0);
       setAutoplayBlocked(false);
       return;
     }
 
     let cancelled = false;
+    let activeRestoreHandler: (() => void) | null = null;
     const loadKey = `${soloTrack.id}:${audioQuality}`;
+
+    const attachRestoreHandler = (targetPos: number) => {
+      if (activeRestoreHandler) {
+        audio.removeEventListener('loadedmetadata', activeRestoreHandler);
+      }
+      const restore = () => {
+        audio.removeEventListener('loadedmetadata', restore);
+        if (activeRestoreHandler === restore) activeRestoreHandler = null;
+        if (cancelled || playbackEpochRef.current !== requestEpoch) return;
+        try {
+          audio.currentTime = targetPos;
+        } catch {
+          // Ignore seek failure before metadata ready
+        }
+      };
+      activeRestoreHandler = restore;
+      audio.addEventListener('loadedmetadata', restore);
+    };
 
     const attemptPlay = () => {
       if (
@@ -699,7 +793,7 @@ export default function App() {
         return;
       }
       if (src && loadedTrackIdRef.current !== loadKey) {
-        suppressAudioPauseUntilRef.current = Date.now() + 900;
+        suppressAudioPauseUntilRef.current = Date.now() + 1000;
         hasStartedAudioRef.current = false;
         const handoffSeek =
           pendingHandoffSeekRef.current?.trackId === soloTrack.id
@@ -721,19 +815,19 @@ export default function App() {
         }
         audio.load();
         if (preservePos > 0.5) {
-          setDuration(soloTrack.duration || 0);
-          const restore = () => {
+          setPlaybackClockDuration(soloTrack.duration || 0);
+          if (audio.readyState >= 1) {
             try {
               audio.currentTime = preservePos;
             } catch {
-              // Ignore seek failure before metadata ready
+              attachRestoreHandler(preservePos);
             }
-            audio.removeEventListener('loadedmetadata', restore);
-          };
-          audio.addEventListener('loadedmetadata', restore);
+          } else {
+            attachRestoreHandler(preservePos);
+          }
         } else {
-          setDuration(soloTrack.duration || 0);
-          setCurrentTime(0);
+          setPlaybackClockDuration(soloTrack.duration || 0);
+          setPlaybackClockTime(0);
         }
       }
       if (soloPlaying) {
@@ -748,19 +842,28 @@ export default function App() {
       applySoloSrcAndPlayback();
       return () => {
         cancelled = true;
+        if (activeRestoreHandler) {
+          audio.removeEventListener('loadedmetadata', activeRestoreHandler);
+        }
       };
     }
 
-    // Pause old stream synchronously before async URL lookup so songs never overlap or blend
-    suppressAudioPauseUntilRef.current = Date.now() + 900;
+    // Fully halt and clear previous stream synchronously so songs never overlap or blend
+    suppressAudioPauseUntilRef.current = Date.now() + 1000;
     hasStartedAudioRef.current = false;
     audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    loadedTrackIdRef.current = null;
 
     const syncSrc = getCachedPlayableAudioUrl(soloTrack, audioQuality);
     if (syncSrc) {
       applySoloSrcAndPlayback(syncSrc);
       return () => {
         cancelled = true;
+        if (activeRestoreHandler) {
+          audio.removeEventListener('loadedmetadata', activeRestoreHandler);
+        }
       };
     }
 
@@ -784,8 +887,8 @@ export default function App() {
             ) {
               return;
             }
-            setDuration(alt.duration || 0);
-            setCurrentTime(0);
+            setPlaybackClockDuration(alt.duration || 0);
+            setPlaybackClockTime(0);
             setSoloTrack(alt);
             setSoloPlaying(true);
           })
@@ -794,6 +897,9 @@ export default function App() {
 
     return () => {
       cancelled = true;
+      if (activeRestoreHandler) {
+        audio.removeEventListener('loadedmetadata', activeRestoreHandler);
+      }
     };
   }, [activeRoom, soloTrack, soloPlaying, audioQuality]);
 
@@ -830,8 +936,30 @@ export default function App() {
       }, 180);
     };
 
+    const syncBuffered = () => {
+      try {
+        if (audio.buffered && audio.buffered.length > 0) {
+          const cur = audio.currentTime || 0;
+          let maxEnd = cur;
+          for (let i = 0; i < audio.buffered.length; i++) {
+            const start = audio.buffered.start(i);
+            const end = audio.buffered.end(i);
+            if (cur >= start - 1 && end > maxEnd) {
+              maxEnd = end;
+            }
+          }
+          setPlaybackClockBuffered(maxEnd);
+        } else {
+          setPlaybackClockBuffered(0);
+        }
+      } catch {
+        // Ignore buffered read errors
+      }
+    };
+
     const handleTimeUpdate = () => {
-      setCurrentTime(audio.currentTime || 0);
+      setPlaybackClockTime(audio.currentTime || 0);
+      syncBuffered();
     };
     const handlePlaying = () => {
       hasStartedAudioRef.current = true;
@@ -864,7 +992,7 @@ export default function App() {
     };
     const handleLoadedMetadata = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
-        setDuration(audio.duration);
+        setPlaybackClockDuration(audio.duration);
       }
       if (activeRoomCodeRef.current && activeRoomRef.current) {
         const pb = activeRoomRef.current.playback;
@@ -968,6 +1096,7 @@ export default function App() {
     };
 
     audio.addEventListener('timeupdate', handleTimeUpdate);
+    audio.addEventListener('progress', syncBuffered);
     audio.addEventListener('playing', handlePlaying);
     audio.addEventListener('pause', handleExternalPause);
     audio.addEventListener('stalled', handleStalled);
@@ -976,6 +1105,7 @@ export default function App() {
     audio.addEventListener('error', handleError);
     return () => {
       audio.removeEventListener('timeupdate', handleTimeUpdate);
+      audio.removeEventListener('progress', syncBuffered);
       audio.removeEventListener('playing', handlePlaying);
       audio.removeEventListener('pause', handleExternalPause);
       audio.removeEventListener('stalled', handleStalled);
@@ -1002,7 +1132,7 @@ export default function App() {
     });
     if (result.action === 'repeat-one') {
       const cur = soloTrackRef.current;
-      setCurrentTime(0);
+      setPlaybackClockTime(0);
       if (cur?.source === 'youtube') {
         ytSeekNonceRef.current += 1;
         setYtSeekRequest({ seconds: 0, nonce: ytSeekNonceRef.current });
@@ -1015,8 +1145,14 @@ export default function App() {
       if (finished) {
         setSoloHistory((h) => [finished, ...h.filter((t) => t.id !== finished.id)].slice(0, 40));
       }
+      const nextCandidate =
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden' &&
+        result.nextTrack.source === 'youtube'
+          ? prewarmedFallbackRef.current.get(result.nextTrack.id)?.track ?? result.nextTrack
+          : result.nextTrack;
       setSoloQueue(result.remainingQueue);
-      setSoloTrack(result.nextTrack);
+      setSoloTrack(nextCandidate);
       setSoloPlaying(true);
     } else if (autoplayRef.current && soloTrackRef.current) {
       const finished = soloTrackRef.current;
@@ -1028,7 +1164,13 @@ export default function App() {
         limit: 5,
       });
       if (autoPicked.length > 0) {
-        const [nextTrack, ...rest] = autoPicked;
+        const [rawNext, ...rest] = autoPicked;
+        const nextTrack =
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden' &&
+          rawNext.source === 'youtube'
+            ? prewarmedFallbackRef.current.get(rawNext.id)?.track ?? rawNext
+            : rawNext;
         autoQueuedIdsRef.current = new Set(rest.map((t) => t.id));
         autoQueuedForTrackRef.current = null;
         setSoloHistory((h) => [finished, ...h.filter((t) => t.id !== finished.id)].slice(0, 40));
@@ -1048,7 +1190,13 @@ export default function App() {
               if (fetched.length === 0) setSoloPlaying(false);
               return;
             }
-            const [nextTrack, ...rest] = fetched;
+            const [rawNext, ...rest] = fetched;
+            const nextTrack =
+              typeof document !== 'undefined' &&
+              document.visibilityState === 'hidden' &&
+              rawNext.source === 'youtube'
+                ? prewarmedFallbackRef.current.get(rawNext.id)?.track ?? rawNext
+                : rawNext;
             autoQueuedIdsRef.current = new Set(rest.map((t) => t.id));
             autoQueuedForTrackRef.current = null;
             setSoloHistory((h) => [finished, ...h.filter((t) => t.id !== finished.id)].slice(0, 40));
@@ -1101,8 +1249,8 @@ export default function App() {
                     return;
                   }
                 } else if (playbackEpochRef.current === requestEpoch) {
-                  setDuration(alt.duration || 0);
-                  setCurrentTime(0);
+                  setPlaybackClockDuration(alt.duration || 0);
+                  setPlaybackClockTime(0);
                   setSoloTrack(alt);
                   setSoloPlaying(true);
                   return;
@@ -1430,15 +1578,23 @@ export default function App() {
       excludeUrls: seenGenreThumbsRef.current.slice(0, 24),
       signal: controller.signal,
     })
-      .then((thumbnails) => {
+      .then(async (thumbnails) => {
         if (controller.signal.aborted || !thumbnails || typeof thumbnails !== 'object') {
           return;
         }
+        const newUrls = Object.values(thumbnails)
+          .map((item) => item.artworkUrl)
+          .filter(Boolean);
+        if (newUrls.length > 0) {
+          await warmArtworkBatch(newUrls, {
+            limit: 10,
+            timeoutMs: 700,
+            signal: controller.signal,
+          });
+          if (controller.signal.aborted) return;
+        }
         if (Object.keys(thumbnails).length > 0) {
           setGenreThumbnails(thumbnails);
-          const newUrls = Object.values(thumbnails)
-            .map((item) => item.artworkUrl)
-            .filter(Boolean);
           if (newUrls.length > 0) {
             const nextSeen = [...new Set([...newUrls, ...seenGenreThumbsRef.current])].slice(0, 24);
             seenGenreThumbsRef.current = nextSeen;
@@ -1487,8 +1643,20 @@ export default function App() {
         currentTrack: currentTrackRef.current,
       });
 
+      if (curatedTracks.length > 0) {
+        await warmArtworkBatch(
+          curatedTracks.slice(0, 14).map((t) => t.artworkUrl),
+          { limit: 14, timeoutMs: 850, signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+      }
+
       setTrendingTracks(curatedTracks);
       if (curatedTracks.length > 0) {
+        warmArtworkUrls(
+          curatedTracks.slice(14, 34).map((t) => t.artworkUrl),
+          20,
+        );
         const nextSeen = mergeSeenTrackIds(
           seenSuggestionsRef.current,
           curatedTracks.map((t) => t.id)
@@ -1541,6 +1709,12 @@ export default function App() {
           limit: 28,
           signal: controller.signal,
         });
+        if (!controller.signal.aborted && tracks.length > 0) {
+          await warmArtworkBatch(
+            tracks.slice(0, 12).map((t) => t.artworkUrl),
+            { limit: 12, timeoutMs: 750, signal: controller.signal },
+          );
+        }
         if (!controller.signal.aborted) {
           setSearchResults(tracks);
         }
@@ -1677,6 +1851,51 @@ export default function App() {
     }, 460);
   }, []);
 
+  const handleOpenNowPlaying = useCallback(() => {
+    if (nowPlayingCloseTimerRef.current) {
+      window.clearTimeout(nowPlayingCloseTimerRef.current);
+      nowPlayingCloseTimerRef.current = null;
+    }
+    setNowPlayingMounted(true);
+    setNowPlayingOpen(true);
+  }, []);
+
+  const handleNowPlayingExitComplete = useCallback(() => {
+    if (nowPlayingCloseTimerRef.current) {
+      window.clearTimeout(nowPlayingCloseTimerRef.current);
+      nowPlayingCloseTimerRef.current = null;
+    }
+    setNowPlayingMounted(false);
+  }, []);
+
+  const handleCloseNowPlaying = useCallback(() => {
+    setNowPlayingOpen(false);
+    if (nowPlayingCloseTimerRef.current) {
+      window.clearTimeout(nowPlayingCloseTimerRef.current);
+      nowPlayingCloseTimerRef.current = null;
+    }
+    const prefersReduced =
+      appearance.reducedMotion ||
+      (typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    if (prefersReduced) {
+      setNowPlayingMounted(false);
+      return;
+    }
+    nowPlayingCloseTimerRef.current = window.setTimeout(() => {
+      nowPlayingCloseTimerRef.current = null;
+      setNowPlayingMounted(false);
+    }, 360);
+  }, [appearance.reducedMotion]);
+
+  useEffect(() => {
+    return () => {
+      if (nowPlayingCloseTimerRef.current) {
+        window.clearTimeout(nowPlayingCloseTimerRef.current);
+      }
+    };
+  }, []);
+
   // Playback handlers
   const handlePlayTrack = useCallback(
     (track: Track) => {
@@ -1690,18 +1909,25 @@ export default function App() {
           return;
         }
         if (activeRoom.playback.currentTrack?.id === track.id) {
+          const curSec = getPlaybackClockSnapshot().currentTime;
           if (activeRoom.playback.isPlaying) {
-            sendWs({ type: 'playback:pause', positionSec: currentTimeRef.current });
+            sendWs({ type: 'playback:pause', positionSec: curSec });
           } else {
-            sendWs({ type: 'playback:play', positionSec: currentTimeRef.current });
+            sendWs({ type: 'playback:play', positionSec: curSec });
+            handleOpenNowPlaying();
           }
           return;
         }
         sendWs({ type: 'playback:load', track, autoPlay: true });
+        handleOpenNowPlaying();
       } else {
         if (soloTrack?.id === track.id) {
           suppressAudioPauseUntilRef.current = Date.now() + 900;
+          const willPlay = !soloPlayingRef.current;
           setSoloPlaying((p) => !p);
+          if (willPlay) {
+            handleOpenNowPlaying();
+          }
           return;
         }
         suppressAudioPauseUntilRef.current = Date.now() + 900;
@@ -1710,9 +1936,19 @@ export default function App() {
           return track;
         });
         setSoloPlaying(true);
+        handleOpenNowPlaying();
       }
     },
-    [activeRoom, canControl, recordTrackPlayed, sendWs, showToast, soloTrack, triggerSongLaunch]
+    [
+      activeRoom,
+      canControl,
+      handleOpenNowPlaying,
+      recordTrackPlayed,
+      sendWs,
+      showToast,
+      soloTrack,
+      triggerSongLaunch,
+    ]
   );
 
   const handleTogglePlay = useCallback(() => {
@@ -1720,10 +1956,11 @@ export default function App() {
     eqEngineRef.current?.resume();
     if (activeRoom) {
       if (!canControl) return;
+      const curSec = getPlaybackClockSnapshot().currentTime;
       if (activeRoom.playback.isPlaying) {
-        sendWs({ type: 'playback:pause', positionSec: currentTimeRef.current });
+        sendWs({ type: 'playback:pause', positionSec: curSec });
       } else {
-        sendWs({ type: 'playback:play', positionSec: currentTimeRef.current });
+        sendWs({ type: 'playback:play', positionSec: curSec });
       }
     } else {
       suppressAudioPauseUntilRef.current = Date.now() + 900;
@@ -1760,14 +1997,14 @@ export default function App() {
       if (!canControl) return;
       sendWs({ type: 'playback:prev' });
     } else {
-      if (currentTimeRef.current > 4 || soloHistory.length === 0) {
+      if (getPlaybackClockSnapshot().currentTime > 4 || soloHistory.length === 0) {
         if (soloTrack?.source === 'youtube') {
           ytSeekNonceRef.current += 1;
           setYtSeekRequest({ seconds: 0, nonce: ytSeekNonceRef.current });
         } else if (audioRef.current) {
           audioRef.current.currentTime = 0;
         }
-        setCurrentTime(0);
+        setPlaybackClockTime(0);
         return;
       }
       const [prev, ...rest] = soloHistory;
@@ -1781,22 +2018,54 @@ export default function App() {
   const handleSeek = useCallback(
     (seconds: number) => {
       if (!currentTrack) return;
+      const snapDur = getPlaybackClockSnapshot().duration;
+      const maxDur = snapDur > 0 ? snapDur : currentTrack.duration;
+      const clampedSec = clampSeekSeconds(seconds, maxDur);
+      suppressAudioPauseUntilRef.current = Date.now() + 1200;
+
       if (activeRoom) {
         if (!canControl) return;
-        setCurrentTime(seconds);
+        setPlaybackClockTime(clampedSec);
         if (currentTrack.source === 'youtube') {
           ytSeekNonceRef.current += 1;
-          setYtSeekRequest({ seconds, nonce: ytSeekNonceRef.current });
+          setYtSeekRequest({ seconds: clampedSec, nonce: ytSeekNonceRef.current });
+        } else if (audioRef.current && audioRef.current.readyState >= 1) {
+          try {
+            audioRef.current.currentTime = clampedSec;
+          } catch {
+            // Ignore transient seek before metadata ready
+          }
         }
-        sendWs({ type: 'playback:seek', positionSec: seconds });
+        sendWs({ type: 'playback:seek', positionSec: clampedSec });
       } else {
         if (currentTrack.source === 'youtube') {
           ytSeekNonceRef.current += 1;
-          setYtSeekRequest({ seconds, nonce: ytSeekNonceRef.current });
-        } else if (audioRef.current) {
-          audioRef.current.currentTime = seconds;
+          setYtSeekRequest({ seconds: clampedSec, nonce: ytSeekNonceRef.current });
+        } else if (audioRef.current && audioRef.current.readyState >= 1) {
+          try {
+            audioRef.current.currentTime = clampedSec;
+          } catch {
+            // Ignore transient seek before metadata ready
+          }
         }
-        setCurrentTime(seconds);
+        setPlaybackClockTime(clampedSec);
+      }
+
+      if (
+        typeof navigator !== 'undefined' &&
+        'mediaSession' in navigator &&
+        maxDur > 0 &&
+        typeof navigator.mediaSession.setPositionState === 'function'
+      ) {
+        try {
+          navigator.mediaSession.setPositionState({
+            duration: maxDur,
+            playbackRate: isPlayingRef.current ? 1 : 0,
+            position: clampedSec,
+          });
+        } catch {
+          // Ignore browsers rejecting transient position updates
+        }
       }
     },
     [activeRoom, canControl, currentTrack, sendWs]
@@ -1979,7 +2248,7 @@ export default function App() {
       if (activeRoomRef.current) {
         if (activeRoomRef.current.playback.isPlaying) {
           if (canControlRef.current) {
-            sendWs({ type: 'playback:pause', positionSec: currentTimeRef.current });
+            sendWs({ type: 'playback:pause', positionSec: getPlaybackClockSnapshot().currentTime });
             showToast('Sleep timer ended — playback paused');
           } else {
             setIsMuted(true);
@@ -2030,7 +2299,7 @@ export default function App() {
           return;
         }
         if (nowPlayingOpen) {
-          setNowPlayingOpen(false);
+          handleCloseNowPlaying();
           return;
         }
         if (showCreateRoomModal) {
@@ -2055,15 +2324,20 @@ export default function App() {
         handleTogglePlay();
       } else if (e.key === 'ArrowRight' && currentTrack && canControl) {
         e.preventDefault();
-        const maxDur = duration > 0 ? duration : currentTrack.duration;
-        handleSeek(Math.min(maxDur, currentTimeRef.current + 10));
+        const snap = getPlaybackClockSnapshot();
+        const maxDur = snap.duration > 0 ? snap.duration : currentTrack.duration;
+        handleSeek(Math.min(maxDur, snap.currentTime + 10));
       } else if (e.key === 'ArrowLeft' && currentTrack && canControl) {
         e.preventDefault();
-        handleSeek(Math.max(0, currentTimeRef.current - 10));
+        handleSeek(Math.max(0, getPlaybackClockSnapshot().currentTime - 10));
       } else if (e.key.toLowerCase() === 'm') {
         setIsMuted((m) => !m);
       } else if (e.key.toLowerCase() === 'f' && currentTrack) {
-        setNowPlayingOpen((open) => !open);
+        if (nowPlayingOpen) {
+          handleCloseNowPlaying();
+        } else {
+          handleOpenNowPlaying();
+        }
       }
     };
 
@@ -2072,7 +2346,8 @@ export default function App() {
   }, [
     canControl,
     currentTrack,
-    duration,
+    handleCloseNowPlaying,
+    handleOpenNowPlaying,
     handleSeek,
     handleTogglePlay,
     mobileRightOpen,
@@ -2086,8 +2361,6 @@ export default function App() {
   const nativePositionSyncMsRef = useRef(0);
   const currentTrackRef = useRef(currentTrack);
   currentTrackRef.current = currentTrack;
-  const durationRef = useRef(duration);
-  durationRef.current = duration;
   const handleTogglePlayRef = useRef(handleTogglePlay);
   handleTogglePlayRef.current = handleTogglePlay;
   const handleNextRef = useRef(handleNext);
@@ -2103,23 +2376,27 @@ export default function App() {
       void syncNativeMediaState(null);
       return;
     }
+    const snap = getPlaybackClockSnapshot();
     nativePositionSyncMsRef.current = Date.now();
     void syncNativeMediaState(
-      buildNativeMediaPayload(currentTrack, isPlaying, duration, currentTimeRef.current)
+      buildNativeMediaPayload(currentTrack, isPlaying, snap.duration, snap.currentTime)
     );
-  }, [currentTrack, duration, isPlaying]);
+  }, [currentTrack, isPlaying]);
 
   useEffect(() => {
     if (!currentTrack || !isPlaying) return;
-    const now = Date.now();
-    if (!shouldSyncPositionUpdate(nativePositionSyncMsRef.current, now)) return;
-    nativePositionSyncMsRef.current = now;
-    void syncNativeMediaPosition({
-      isPlaying,
-      durationSec: duration > 0 ? duration : currentTrack.duration,
-      positionSec: currentTime,
+    return subscribePlaybackClock(() => {
+      const now = Date.now();
+      if (!shouldSyncPositionUpdate(nativePositionSyncMsRef.current, now)) return;
+      nativePositionSyncMsRef.current = now;
+      const snap = getPlaybackClockSnapshot();
+      void syncNativeMediaPosition({
+        isPlaying: true,
+        durationSec: snap.duration > 0 ? snap.duration : currentTrack.duration,
+        positionSec: snap.currentTime,
+      });
     });
-  }, [currentTime, currentTrack, duration, isPlaying]);
+  }, [currentTrack, isPlaying]);
 
   useEffect(() => {
     return subscribeNativeMediaActions((event) => {
@@ -2155,7 +2432,7 @@ export default function App() {
             handleSeekRef.current(event.positionSec);
             void syncNativeMediaPosition({
               isPlaying: isPlayingRef.current,
-              durationSec: durationRef.current || currentTrackRef.current.duration,
+              durationSec: getPlaybackClockSnapshot().duration || currentTrackRef.current.duration,
               positionSec: event.positionSec,
             });
           }
@@ -2164,7 +2441,47 @@ export default function App() {
     });
   }, []);
 
-  // Keep playback continuous in background: resume WebAudio, recover stalled <audio>, and handoff YouTube tracks cleanly
+  // Quietly pre-warm direct HTML-audio fallbacks for playing & queued YT Music tracks while in foreground
+  useEffect(() => {
+    if (activeRoom || !soloTrack) return;
+    let cancelled = false;
+    const targets: Track[] = [];
+    if (soloTrack.source === 'youtube' && !prewarmedFallbackRef.current.has(soloTrack.id)) {
+      targets.push(soloTrack);
+    }
+    const nextQueued = soloQueue[0];
+    if (
+      nextQueued &&
+      nextQueued.source === 'youtube' &&
+      !prewarmedFallbackRef.current.has(nextQueued.id)
+    ) {
+      targets.push(nextQueued);
+    }
+    if (targets.length === 0) return;
+
+    const controller = new AbortController();
+    void (async () => {
+      for (const ytTrack of targets) {
+        if (cancelled) return;
+        const alt = await resolveMultiSourceFallbackTrack(ytTrack, controller.signal).catch(() => null);
+        if (cancelled || !alt) continue;
+        const resolvedUrl = await resolvePlayableAudioUrl(alt, audioQualityRef.current).catch(() => '');
+        if (cancelled || !resolvedUrl) continue;
+        prewarmedFallbackRef.current.set(ytTrack.id, { track: alt, src: resolvedUrl });
+        if (prewarmedFallbackRef.current.size > 24) {
+          const oldestKey = prewarmedFallbackRef.current.keys().next().value;
+          if (oldestKey) prewarmedFallbackRef.current.delete(oldestKey);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [activeRoom, soloTrack, soloQueue]);
+
+  // Keep playback continuous in background: resume WebAudio, recover stalled <audio>, and handoff YouTube tracks instantaneously
   useEffect(() => {
     const onVisibilityChange = () => {
       eqEngineRef.current?.resume();
@@ -2202,8 +2519,44 @@ export default function App() {
       }
 
       ytHandoffAttemptedRef.current.add(cur.id);
+      const resumeAt = getPlaybackClockSnapshot().currentTime;
+      const prewarmed = prewarmedFallbackRef.current.get(cur.id);
+      if (prewarmed) {
+        const alt = prewarmed.track;
+        const shouldSeek = resumeAt > 2 && resumeAt < alt.duration;
+        // Synchronously prime <audio> inside visibilitychange while the audio session is active
+        const audio = audioRef.current;
+        if (audio && prewarmed.src) {
+          suppressAudioPauseUntilRef.current = Date.now() + 1200;
+          audio.src = prewarmed.src;
+          loadedTrackIdRef.current = `${alt.id}:${audioQualityRef.current}`;
+          if (!isNativeCapacitorApp()) {
+            eqEngineRef.current?.attachIfSafe(audio, prewarmed.src);
+          }
+          audio.load();
+          if (shouldSeek) {
+            const restoreOnHandoff = () => {
+              audio.removeEventListener('loadedmetadata', restoreOnHandoff);
+              try {
+                audio.currentTime = resumeAt;
+              } catch {
+                // Ignore
+              }
+            };
+            audio.addEventListener('loadedmetadata', restoreOnHandoff);
+          }
+          eqEngineRef.current?.resume();
+          void audio.play().catch(() => {});
+        } else if (shouldSeek) {
+          pendingHandoffSeekRef.current = { trackId: alt.id, positionSec: resumeAt };
+        }
+        setPlaybackClockDuration(alt.duration || 0);
+        setSoloTrack(alt);
+        setSoloPlaying(true);
+        return;
+      }
+
       const requestEpoch = playbackEpochRef.current;
-      const resumeAt = currentTimeRef.current;
       void resolveMultiSourceFallbackTrack(cur)
         .then((alt) => {
           if (
@@ -2217,7 +2570,7 @@ export default function App() {
           if (resumeAt > 2 && resumeAt < alt.duration) {
             pendingHandoffSeekRef.current = { trackId: alt.id, positionSec: resumeAt };
           }
-          setDuration(alt.duration || 0);
+          setPlaybackClockDuration(alt.duration || 0);
           setSoloTrack(alt);
           setSoloPlaying(true);
         })
@@ -2228,7 +2581,7 @@ export default function App() {
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, []);
 
-  // Watchdog + Wake Lock so background audio never silently freezes mid-track
+  // Playback Stabilizer Watchdog + Wake Lock so background audio never silently freezes or stalls
   useEffect(() => {
     if (!isPlaying) return;
     let wakeSentinel: { release?: () => Promise<void> } | null = null;
@@ -2244,26 +2597,63 @@ export default function App() {
         .catch(() => {});
     }
 
+    let lastObservedTime = audioRef.current?.currentTime ?? 0;
+    let stalledTicks = 0;
+
     const watchdog = window.setInterval(() => {
       const activeTrack = activeRoomRef.current
         ? activeRoomRef.current.playback.currentTrack
         : soloTrackRef.current;
       const audio = audioRef.current;
-      if (
-        audio &&
-        getActiveAudioEngine(activeTrack) === 'html-audio' &&
-        isPlayingRef.current &&
-        audio.paused &&
-        !audio.ended &&
-        !audio.seeking &&
-        Boolean(audio.currentSrc) &&
-        audio.readyState >= 2 &&
-        Date.now() >= suppressAudioPauseUntilRef.current
-      ) {
+      if (!audio) return;
+
+      const curTime = audio.currentTime || 0;
+      const evalResult = evaluateWatchdogAction({
+        isPlaying: isPlayingRef.current,
+        engine: getActiveAudioEngine(activeTrack),
+        audioPaused: audio.paused,
+        audioEnded: audio.ended,
+        audioSeeking: audio.seeking,
+        hasSrc: Boolean(audio.currentSrc),
+        readyState: audio.readyState,
+        currentTime: curTime,
+        lastObservedTime,
+        stalledTicks,
+        suppressedUntilMs: suppressAudioPauseUntilRef.current,
+        nowMs: Date.now(),
+      });
+      lastObservedTime = curTime;
+      stalledTicks = evalResult.nextStalledTicks;
+
+      if (evalResult.action === 'resume-play') {
         eqEngineRef.current?.resume();
         void audio.play().catch(() => {});
+      } else if (evalResult.action === 'recover-buffer' && activeTrack) {
+        const resumeAt = curTime;
+        const retries = streamRetryCountRef.current[activeTrack.id] ?? 0;
+        if (retries < 2) {
+          streamRetryCountRef.current[activeTrack.id] = retries + 1;
+          suppressAudioPauseUntilRef.current = Date.now() + 1400;
+          eqEngineRef.current?.resume();
+          const currentSrc = audio.currentSrc;
+          if (currentSrc) {
+            audio.load();
+            if (resumeAt > 0.5) {
+              const restorePos = () => {
+                audio.removeEventListener('loadedmetadata', restorePos);
+                try {
+                  audio.currentTime = resumeAt;
+                } catch {
+                  // Ignore
+                }
+              };
+              audio.addEventListener('loadedmetadata', restorePos);
+            }
+            void audio.play().catch(() => {});
+          }
+        }
       }
-    }, 3000);
+    }, 2500);
 
     return () => {
       window.clearInterval(watchdog);
@@ -2298,19 +2688,20 @@ export default function App() {
     }
     ms.playbackState = isPlaying ? 'playing' : 'paused';
 
-    const effectiveDuration = duration > 0 ? duration : currentTrack.duration;
+    const snap = getPlaybackClockSnapshot();
+    const effectiveDuration = snap.duration > 0 ? snap.duration : currentTrack.duration;
     if (effectiveDuration > 0 && typeof ms.setPositionState === 'function') {
       try {
         ms.setPositionState({
           duration: effectiveDuration,
           playbackRate: isPlaying ? 1 : 0,
-          position: Math.min(effectiveDuration, Math.max(0, currentTimeRef.current)),
+          position: Math.min(effectiveDuration, Math.max(0, snap.currentTime)),
         });
       } catch {
         // Ignore browsers rejecting transient position state
       }
     }
-  }, [currentTrack, duration, isPlaying]);
+  }, [currentTrack, isPlaying]);
 
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
@@ -2369,14 +2760,15 @@ export default function App() {
     safeSetHandler('seekbackward', (details) => {
       if (canControl) {
         const offset = details.seekOffset ?? 10;
-        handleSeek(Math.max(0, currentTimeRef.current - offset));
+        handleSeek(Math.max(0, getPlaybackClockSnapshot().currentTime - offset));
       }
     });
     safeSetHandler('seekforward', (details) => {
       if (canControl) {
         const offset = details.seekOffset ?? 10;
-        const maxDur = duration > 0 ? duration : currentTrack.duration;
-        handleSeek(Math.min(maxDur, currentTimeRef.current + offset));
+        const snap = getPlaybackClockSnapshot();
+        const maxDur = snap.duration > 0 ? snap.duration : currentTrack.duration;
+        handleSeek(Math.min(maxDur, snap.currentTime + offset));
       }
     });
 
@@ -2392,7 +2784,6 @@ export default function App() {
   }, [
     canControl,
     currentTrack,
-    duration,
     handleNext,
     handlePrev,
     handleSeek,
@@ -2411,6 +2802,7 @@ export default function App() {
     showProfileModal;
 
   useEffect(() => {
+    if (!isNativeCapacitorApp()) return;
     if (hasOpenOverlay && !overlayHistoryPushedRef.current) {
       window.history.pushState({ mplayOverlay: true }, '');
       overlayHistoryPushedRef.current = true;
@@ -2438,12 +2830,13 @@ export default function App() {
       } else if (mobileRightOpen) {
         setMobileRightOpen(false);
       } else if (nowPlayingOpen) {
-        setNowPlayingOpen(false);
+        handleCloseNowPlaying();
       }
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [
+    handleCloseNowPlaying,
     hasOpenOverlay,
     mobileRightOpen,
     nowPlayingOpen,
@@ -2751,11 +3144,36 @@ export default function App() {
     [activeRoom, profile, sendWs, showToast]
   );
 
-  const handleVolumeChange = (val: number) => {
+  const handleVolumeChange = useCallback((val: number) => {
     setVolume(val);
     setIsMuted(val === 0);
     saveVolume(val);
-  };
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    setIsMuted((m) => !m);
+  }, []);
+
+  const handleOpenPanelFromOverlay = useCallback(() => {
+    setRightTab('queue');
+    if (window.innerWidth < 1024) {
+      setMobileRightOpen(true);
+    } else {
+      setRightPanelOpen(true);
+    }
+  }, []);
+
+  const handleOpenEqualizerSettings = useCallback(() => {
+    handleCloseNowPlaying();
+    setRequestedSettingsDeck({ deck: 'equalizer', nonce: Date.now() });
+    setView('settings');
+    window.setTimeout(() => {
+      document.getElementById('settings-equalizer')?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 120);
+  }, [handleCloseNowPlaying]);
 
   const handlePlayAllLiked = () => {
     if (likedTracks.length === 0) return;
@@ -2804,13 +3222,12 @@ export default function App() {
       rankRecommendedTracks({
         tracks: trendingTracks,
         likedTracks,
-        history,
+        history: historyRef.current,
         seenIds: new Set(),
         seed: refreshSeed,
         limit: 6,
-        currentTrack,
       }),
-    [trendingTracks, likedTracks, history, currentTrack, refreshSeed]
+    [trendingTracks, likedTracks, refreshSeed]
   );
 
   const handlePlayQuickPicks = useCallback(() => {
@@ -2913,13 +3330,31 @@ export default function App() {
     },
   ];
 
-  const handleSelectNav = (id: ClientView) => {
+  const handleSelectNav = useCallback((id: ClientView) => {
     setView(id);
-  };
+  }, []);
 
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0 });
   }, [view]);
+
+  const handleYouTubeTimeUpdate = useCallback((sec: number) => {
+    const active = activeRoomRef.current
+      ? activeRoomRef.current.playback.currentTrack
+      : soloTrackRef.current;
+    if (active?.source === 'youtube') {
+      setPlaybackClockTime(sec);
+    }
+  }, []);
+
+  const handleYouTubeDurationChange = useCallback((dur: number) => {
+    const active = activeRoomRef.current
+      ? activeRoomRef.current.playback.currentTrack
+      : soloTrackRef.current;
+    if (active?.source === 'youtube' && Number.isFinite(dur) && dur > 0) {
+      setPlaybackClockDuration(dur);
+    }
+  }, []);
 
   return (
     <div className="glass-ambient flex h-dvh flex-col overflow-hidden bg-canvas text-ink">
@@ -2934,14 +3369,8 @@ export default function App() {
         isMuted={isMuted}
         seekRequest={ytSeekRequest}
         audioQuality={audioQuality}
-        onTimeUpdate={(sec) => {
-          if (currentTrack?.source === 'youtube') setCurrentTime(sec);
-        }}
-        onDurationChange={(dur) => {
-          if (currentTrack?.source === 'youtube' && Number.isFinite(dur) && dur > 0) {
-            setDuration(dur);
-          }
-        }}
+        onTimeUpdate={handleYouTubeTimeUpdate}
+        onDurationChange={handleYouTubeDurationChange}
         onEnded={handlePlaybackEnded}
         onError={handleYouTubeError}
         onAutoplayBlocked={setAutoplayBlocked}
@@ -3252,7 +3681,7 @@ export default function App() {
               onTogglePlay={handleTogglePlay}
               onNext={handleNext}
               onVoteSkip={handleVoteSkip}
-              onExpandNowPlaying={() => setNowPlayingOpen(true)}
+              onExpandNowPlaying={handleOpenNowPlaying}
               onResync={handleResync}
               onPlayTrack={handlePlayTrack}
               onAddToQueue={handleAddToQueue}
@@ -3539,8 +3968,6 @@ export default function App() {
           <PlayerBar
             track={currentTrack}
             isPlaying={isPlaying}
-            currentTime={currentTime}
-            duration={duration}
             volume={volume}
             isMuted={isMuted}
             isLiked={currentTrack ? likedIds.has(currentTrack.id) : false}
@@ -3558,13 +3985,13 @@ export default function App() {
             onNext={handleNext}
             onSeek={handleSeek}
             onVolumeChange={handleVolumeChange}
-            onToggleMute={() => setIsMuted((m) => !m)}
+            onToggleMute={handleToggleMute}
             onToggleShuffle={handleToggleShuffle}
             onCycleRepeat={handleCycleRepeat}
             onToggleLike={handleToggleLike}
             onDownload={handleDownload}
             onResync={activeRoom ? handleResync : undefined}
-            onOpenNowPlaying={() => setNowPlayingOpen(true)}
+            onOpenNowPlaying={handleOpenNowPlaying}
           />
         </div>
 
@@ -3662,12 +4089,10 @@ export default function App() {
       />
 
       {/* Expandable Full-Screen Now Playing View */}
-      {nowPlayingOpen && currentTrack && (
+      {nowPlayingMounted && currentTrack && (
         <NowPlayingOverlay
           track={currentTrack}
           isPlaying={isPlaying}
-          currentTime={currentTime}
-          duration={duration}
           volume={volume}
           isMuted={isMuted}
           isLiked={likedIds.has(currentTrack.id)}
@@ -3685,47 +4110,32 @@ export default function App() {
           canControl={canControl}
           queueCount={activeRoom ? activeRoom.queue.length : soloQueue.length}
           reactions={reactions}
-          onClose={() => setNowPlayingOpen(false)}
+          closing={!nowPlayingOpen}
+          onExitComplete={handleNowPlayingExitComplete}
+          onClose={handleCloseNowPlaying}
           onTogglePlay={handleTogglePlay}
           onPrev={handlePrev}
           onNext={handleNext}
           onSeek={handleSeek}
           onVolumeChange={handleVolumeChange}
-          onToggleMute={() => setIsMuted((m) => !m)}
+          onToggleMute={handleToggleMute}
           onToggleShuffle={handleToggleShuffle}
           onCycleRepeat={handleCycleRepeat}
           onSetSleepTimer={handleSetSleepTimer}
           onToggleAutoplay={handleToggleAutoplay}
-          onQueueSimilar={() => void handleQueueSimilarNow()}
+          onQueueSimilar={handleQueueSimilarNow}
           onChangeAudioQuality={handleChangeAudioQuality}
           onChangeTheme={setTheme}
           onChangeAccentTheme={handleChangeAccentTheme}
           onChangeAppearance={handleChangeAppearance}
-          onOpenEqualizerSettings={() => {
-            setNowPlayingOpen(false);
-            setRequestedSettingsDeck({ deck: 'equalizer', nonce: Date.now() });
-            setView('settings');
-            window.setTimeout(() => {
-              document.getElementById('settings-equalizer')?.scrollIntoView({
-                behavior: 'smooth',
-                block: 'center',
-              });
-            }, 120);
-          }}
+          onOpenEqualizerSettings={handleOpenEqualizerSettings}
           onToggleLike={handleToggleLike}
           onDownload={handleDownload}
           onVoteSkip={handleVoteSkip}
           onSendReaction={handleSendReaction}
           onShareTrack={handleShareTrackToChat}
           onResync={handleResync}
-          onOpenPanel={() => {
-            setRightTab('queue');
-            if (window.innerWidth < 1024) {
-              setMobileRightOpen(true);
-            } else {
-              setRightPanelOpen(true);
-            }
-          }}
+          onOpenPanel={handleOpenPanelFromOverlay}
           onSelectArtist={handleSelectArtist}
         />
       )}
