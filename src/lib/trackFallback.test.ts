@@ -88,4 +88,37 @@ describe('trackFallback', () => {
     const picked = pickBestFallbackTrack(source, [audius, saavn]);
     assert.equal(picked?.source, 'jiosaavn');
   });
+
+  it('rejects same-title songs by completely different artists so artwork and audio never mismatch', () => {
+    const source = { title: 'Said & Done', artist: 'Arjan Dhillon', duration: 189 };
+    const impostor = {
+      title: "When It's All Said and Done (with P. Cruz)",
+      artist: 'Lex Rush',
+      duration: 195,
+      source: 'audius' as const,
+      isPreview: false,
+    };
+    const exactSameNameImpostor = {
+      title: 'Said & Done',
+      artist: 'Someone Else',
+      duration: 189,
+      source: 'jiosaavn' as const,
+      isPreview: false,
+    };
+    const authenticSaavn = {
+      title: 'Said & Done',
+      artist: 'Arjan Dhillon, Qarn Mallhi',
+      duration: 188,
+      source: 'jiosaavn' as const,
+      isPreview: false,
+    };
+
+    assert.ok(scoreFallbackTrackMatch(source, impostor) < 0);
+    assert.ok(scoreFallbackTrackMatch(source, exactSameNameImpostor) < 0);
+    assert.equal(pickBestFallbackTrack(source, [impostor, exactSameNameImpostor]), null);
+    assert.equal(
+      pickBestFallbackTrack(source, [impostor, exactSameNameImpostor, authenticSaavn])?.artist,
+      'Arjan Dhillon, Qarn Mallhi'
+    );
+  });
 });

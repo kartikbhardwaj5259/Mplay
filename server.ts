@@ -37,7 +37,9 @@ import {
   upgradeYouTubeThumb,
 } from './src/lib/youtube.ts';
 import {
+  decodeHtmlEntities,
   dedupeTracks,
+  formatSaavnGenre,
   getSaavnGenreQueries,
   isAllowedSaavnUrl,
   isValidJioSaavnId,
@@ -526,11 +528,182 @@ async function resolveItunesPreviewUrl(sourceId: string): Promise<string | null>
 }
 
 const JIOSAAVN_API_BASE = 'https://saavn.sumit.co/api';
+const JIOSAAVN_OFFICIAL_API_BASE = 'https://www.jiosaavn.com/api.php';
 const JIOSAAVN_CACHE_TTL_MS = 5 * 60_000;
 const jiosaavnStreamMap = new Map<string, { hd: string; auto: string }>();
+const saavnEncryptedUrlMap = new Map<string, string>();
 const saavnInFlight = new Map<string, Promise<Track[]>>();
 const saavnStaleCache = new Map<string, Track[]>();
 let saavnRateLimitedUntil = 0;
+
+interface OfficialSaavnResultRaw {
+  id?: string;
+  title?: string;
+  subtitle?: string;
+  image?: string;
+  perma_url?: string;
+  more_info?: {
+    album?: string;
+    duration?: string | number;
+    language?: string;
+    encrypted_media_url?: string;
+    artistMap?: {
+      primary_artists?: Array<{ name?: string }>;
+    };
+  };
+}
+
+function mapOfficialSaavnSongToTrack(
+  raw: OfficialSaavnResultRaw,
+  defaultGenre: string,
+  fallbackCover: string
+): Track | null {
+  if (!raw || !isValidJioSaavnId(raw.id)) return null;
+  const encUrl = raw.more_info?.encrypted_media_url;
+  if (typeof encUrl !== 'string' || encUrl.trim().length < 8) return null;
+
+  const title = decodeHtmlEntities(raw.title).slice(0, 180);
+  if (!title) return null;
+
+  saavnEncryptedUrlMap.set(raw.id, encUrl.trim());
+
+  const primaryArtists = Array.isArray(raw.more_info?.artistMap?.primary_artists)
+    ? raw.more_info!.artistMap!.primary_artists
+        .map((a) => decodeHtmlEntities(a?.name))
+        .filter(Boolean)
+        .slice(0, 3)
+    : [];
+  const subtitleFallback =
+    primaryArtists.length === 0 && typeof raw.subtitle === 'string'
+      ? decodeHtmlEntities(raw.subtitle.split(' - ')[0]).slice(0, 140)
+      : '';
+  const artist = primaryArtists.join(', ').slice(0, 140) || subtitleFallback || 'Indian Artist';
+
+  const durationNum = Number(raw.more_info?.duration);
+  const duration =
+    Number.isFinite(durationNum) && durationNum > 5 && durationNum < 14400
+      ? Math.round(durationNum)
+      : 210;
+
+  const album = raw.more_info?.album
+    ? decodeHtmlEntities(raw.more_info.album).slice(0, 140)
+    : undefined;
+  const genre = formatSaavnGenre(raw.more_info?.language, defaultGenre);
+  const rawImg =
+    typeof raw.image === 'string'
+      ? raw.image.replace('-150x150.', '-500x500.').replace('-50x50.', '-500x500.')
+      : '';
+  const artworkUrl = isAllowedSaavnUrl(rawImg) ? rawImg : fallbackCover;
+  const permalink =
+    typeof raw.perma_url === 'string' && raw.perma_url.startsWith('https://www.jiosaavn.com/')
+      ? raw.perma_url
+      : undefined;
+
+  return {
+    id: `jiosaavn:${raw.id}`,
+    source: 'jiosaavn',
+    sourceId: raw.id,
+    title,
+    artist,
+    album,
+    genre,
+    duration,
+    artworkUrl,
+    streamUrl: `/api/tracks/jiosaavn/${raw.id}/stream`,
+    downloadUrl: `/api/tracks/jiosaavn/${raw.id}/download?title=${encodeURIComponent(`${artist} - ${title}`)}`,
+    downloadable: true,
+    isPreview: false,
+    permalink,
+    fileExt: 'm4a',
+    bitrate: '320kbps',
+  };
+}
+
+async function searchOfficialJioSaavn(
+  query: string,
+  defaultGenre = 'All Genres'
+): Promise<Track[]> {
+  try {
+    const url = `${JIOSAAVN_OFFICIAL_API_BASE}?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&n=24&q=${encodeURIComponent(query)}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': YT_USER_AGENT,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return [];
+    const json = (await res.json()) as { results?: OfficialSaavnResultRaw[] };
+    const rawList = Array.isArray(json?.results) ? json.results : [];
+    const mapped: Track[] = [];
+    for (const item of rawList) {
+      const track = mapOfficialSaavnSongToTrack(item, defaultGenre, STARTER_COVERS.electronic);
+      if (track) mapped.push(track);
+    }
+    return dedupeTracks(mapped);
+  } catch {
+    return [];
+  }
+}
+
+async function resolveOfficialSaavnAudioUrls(
+  sourceId: string
+): Promise<{ hd: string; auto: string } | null> {
+  try {
+    let encUrl = saavnEncryptedUrlMap.get(sourceId);
+    if (!encUrl) {
+      const detailsUrl = `${JIOSAAVN_OFFICIAL_API_BASE}?__call=song.getDetails&_format=json&_marker=0&api_version=4&ctx=web6dot0&pids=${encodeURIComponent(sourceId)}`;
+      const detailRes = await fetch(detailsUrl, {
+        headers: {
+          'User-Agent': YT_USER_AGENT,
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (detailRes.ok) {
+        const detailJson = (await detailRes.json()) as {
+          songs?: OfficialSaavnResultRaw[];
+          [key: string]: unknown;
+        };
+        const songObj =
+          detailJson?.songs?.[0] ??
+          ((detailJson?.[sourceId] as OfficialSaavnResultRaw | undefined) || undefined);
+        const foundEnc = songObj?.more_info?.encrypted_media_url;
+        if (typeof foundEnc === 'string' && foundEnc.trim().length > 8) {
+          encUrl = foundEnc.trim();
+          saavnEncryptedUrlMap.set(sourceId, encUrl);
+        }
+      }
+    }
+    if (!encUrl) return null;
+
+    const authApiUrl = `${JIOSAAVN_OFFICIAL_API_BASE}?__call=song.generateAuthToken&url=${encodeURIComponent(encUrl)}&bitrate=320&api_version=4&_format=json&ctx=web6dot0&_marker=0`;
+    const authRes = await fetch(authApiUrl, {
+      headers: {
+        'User-Agent': YT_USER_AGENT,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!authRes.ok) return null;
+    const authJson = (await authRes.json()) as { auth_url?: string };
+    const rawAuthUrl = typeof authJson?.auth_url === 'string' ? authJson.auth_url.trim() : '';
+    if (!rawAuthUrl.startsWith('https://')) return null;
+
+    const cleanedHd = rawAuthUrl
+      .split('?')[0]
+      .replace(/^https:\/\/web\.saavncdn\.com\//i, 'https://aac.saavncdn.com/');
+    if (!isAllowedSaavnUrl(cleanedHd)) return null;
+
+    const autoCandidate = cleanedHd.replace(/_320\.mp4$/i, '_160.mp4');
+    return {
+      hd: cleanedHd,
+      auto: isAllowedSaavnUrl(autoCandidate) ? autoCandidate : cleanedHd,
+    };
+  } catch {
+    return null;
+  }
+}
 
 function formatSaavnTracksForRequest(
   rawTracks: Track[],
@@ -561,11 +734,6 @@ async function searchJioSaavn(
     return formatSaavnTracksForRequest(cached.value, safeLimit, defaultGenre);
   }
 
-  if (Date.now() < saavnRateLimitedUntil) {
-    const stale = saavnStaleCache.get(cacheKey);
-    return stale ? formatSaavnTracksForRequest(stale, safeLimit, defaultGenre) : [];
-  }
-
   const existingInFlight = saavnInFlight.get(cacheKey);
   if (existingInFlight) {
     const rawTracks = await existingInFlight;
@@ -574,41 +742,54 @@ async function searchJioSaavn(
 
   const task = (async (): Promise<Track[]> => {
     try {
-      const url = `${JIOSAAVN_API_BASE}/search/songs?query=${encodeURIComponent(query)}&limit=40`;
-      const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-      if (res.status === 429 || res.status >= 500) {
+      let deduped: Track[] = [];
+      if (Date.now() >= saavnRateLimitedUntil) {
+        const url = `${JIOSAAVN_API_BASE}/search/songs?query=${encodeURIComponent(query)}&limit=40`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(8_000) });
         if (res.status === 429) {
           const retryAfterSec = Number(res.headers.get('retry-after'));
           const cooldownMs =
             Number.isFinite(retryAfterSec) && retryAfterSec > 0
-              ? Math.min(Math.max(retryAfterSec * 1000, 10_000), 60_000)
-              : 25_000;
+              ? Math.min(Math.max(retryAfterSec * 1000, 15_000), 120_000)
+              : 45_000;
           saavnRateLimitedUntil = Date.now() + cooldownMs;
+        } else if (res.ok) {
+          const json = (await res.json()) as { data?: { results?: SaavnSongRaw[] } };
+          const rawList = Array.isArray(json?.data?.results) ? json.data.results : [];
+          const mapped: Track[] = [];
+          for (const item of rawList) {
+            const resItem = mapSaavnSongToTrack(item, 'All Genres', STARTER_COVERS.electronic);
+            if (!resItem) continue;
+            jiosaavnStreamMap.set(resItem.track.sourceId, resItem.urls);
+            mapped.push(resItem.track);
+          }
+          deduped = dedupeTracks(mapped);
         }
-        return saavnStaleCache.get(cacheKey) ?? [];
       }
-      if (!res.ok) {
-        return saavnStaleCache.get(cacheKey) ?? [];
+
+      if (deduped.length === 0) {
+        deduped = await searchOfficialJioSaavn(query, 'All Genres');
       }
-      const json = (await res.json()) as { data?: { results?: SaavnSongRaw[] } };
-      const rawList = Array.isArray(json?.data?.results) ? json.data.results : [];
-      const mapped: Track[] = [];
-      for (const item of rawList) {
-        const resItem = mapSaavnSongToTrack(item, 'All Genres', STARTER_COVERS.electronic);
-        if (!resItem) continue;
-        jiosaavnStreamMap.set(resItem.track.sourceId, resItem.urls);
-        mapped.push(resItem.track);
-      }
-      const deduped = dedupeTracks(mapped);
+
       if (deduped.length > 0) {
         catalogCache.set(cacheKey, {
           value: deduped,
           expiresAt: Date.now() + JIOSAAVN_CACHE_TTL_MS,
         });
         saavnStaleCache.set(cacheKey, deduped);
+        return deduped;
       }
-      return deduped;
+      return saavnStaleCache.get(cacheKey) ?? [];
     } catch {
+      const officialFallback = await searchOfficialJioSaavn(query, 'All Genres');
+      if (officialFallback.length > 0) {
+        catalogCache.set(cacheKey, {
+          value: officialFallback,
+          expiresAt: Date.now() + JIOSAAVN_CACHE_TTL_MS,
+        });
+        saavnStaleCache.set(cacheKey, officialFallback);
+        return officialFallback;
+      }
       return saavnStaleCache.get(cacheKey) ?? [];
     } finally {
       saavnInFlight.delete(cacheKey);
@@ -667,14 +848,29 @@ async function resolveSaavnAudioUrl(
     if (isAllowedSaavnUrl(candidate)) return candidate;
   }
 
-  const res = await fetch(`${JIOSAAVN_API_BASE}/songs/${encodeURIComponent(sourceId)}`, {
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) return null;
-  const json = (await res.json()) as { data?: SaavnSongRaw[] };
-  const song = Array.isArray(json?.data) ? json.data[0] : null;
-  const urls = pickBestSaavnAudioUrls(song?.downloadUrl);
+  let urls: { hd: string; auto: string } | null = null;
+  if (!saavnEncryptedUrlMap.has(sourceId) && Date.now() >= saavnRateLimitedUntil) {
+    try {
+      const res = await fetch(`${JIOSAAVN_API_BASE}/songs/${encodeURIComponent(sourceId)}`, {
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (res.status === 429) {
+        saavnRateLimitedUntil = Date.now() + 45_000;
+      } else if (res.ok) {
+        const json = (await res.json()) as { data?: SaavnSongRaw[] };
+        const song = Array.isArray(json?.data) ? json.data[0] : null;
+        urls = pickBestSaavnAudioUrls(song?.downloadUrl);
+      }
+    } catch {
+      // Fall back to official JioSaavn token resolution below
+    }
+  }
+
+  if (!urls) {
+    urls = await resolveOfficialSaavnAudioUrls(sourceId);
+  }
   if (!urls) return null;
+
   jiosaavnStreamMap.set(sourceId, urls);
   const chosen = quality === 'auto' ? urls.auto : urls.hd;
   return isAllowedSaavnUrl(chosen) ? chosen : null;

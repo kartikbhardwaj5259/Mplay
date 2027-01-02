@@ -23,6 +23,25 @@ const JUNK_WORDS = new Set([
   'ft',
 ]);
 
+const GENERIC_ARTIST_TOKENS = new Set([
+  'unknown',
+  'artist',
+  'various',
+  'top',
+  'viral',
+  'hits',
+  'trending',
+  'music',
+  'mix',
+  'official',
+  'records',
+  'channel',
+  'vevo',
+  'topic',
+  'songs',
+  'song',
+]);
+
 const MODIFIER_PENALTY_WORDS = [
   'karaoke',
   'instrumental',
@@ -121,34 +140,58 @@ export function scoreFallbackTrackMatch(
     return -50;
   }
 
-  let score = titleRecall * 60 + titlePrecision * 25;
+  const srcArtistTokens = tokenizeMeaningful(sourceTrack.artist).filter(
+    (token) => !GENERIC_ARTIST_TOKENS.has(token)
+  );
+  const candArtistTokens = tokenizeMeaningful(`${candidateTrack.artist} ${candidateTrack.title}`);
+  const candArtistSet = new Set(candArtistTokens);
+  const srcArtistSet = new Set(srcArtistTokens);
 
-  const srcArtistTokens = tokenizeMeaningful(sourceTrack.artist);
-  const candArtistTokens = new Set(tokenizeMeaningful(`${candidateTrack.artist} ${candidateTrack.title}`));
+  // Strip artist tokens accidentally embedded in YouTube-style candidate titles before checking precision
+  const candTitleNonArtist = candTitleTokens.filter((t) => !srcArtistSet.has(t));
+  const effectivePrecision =
+    candTitleNonArtist.length > 0 ? titleHits / candTitleNonArtist.length : titlePrecision;
+  if (candTitleNonArtist.length >= 3 && effectivePrecision < 0.48) {
+    return -50;
+  }
+
+  let score = titleRecall * 60 + effectivePrecision * 25;
+
   if (srcArtistTokens.length > 0) {
     let artistHits = 0;
     for (const token of srcArtistTokens) {
-      if (candArtistTokens.has(token)) artistHits += 1;
+      if (candArtistSet.has(token)) artistHits += 1;
     }
-    const artistRatio = artistHits / srcArtistTokens.length;
-    if (artistRatio === 0) {
-      score -= 28;
+    if (artistHits === 0) {
+      const srcCompact = srcArtistTokens.join('');
+      const candCompact = candArtistTokens.join('');
+      const hasCompactOverlap =
+        srcCompact.length >= 4 &&
+        (candCompact.includes(srcCompact) ||
+          (candCompact.length >= 4 && srcCompact.includes(candCompact)));
+      if (!hasCompactOverlap) {
+        return -100;
+      }
+      score += 18;
     } else {
+      const artistRatio = artistHits / srcArtistTokens.length;
       score += artistRatio * 35;
     }
   }
 
   if (sourceTrack.duration > 0 && candidateTrack.duration > 0 && !candidateTrack.isPreview) {
     const diff = Math.abs(sourceTrack.duration - candidateTrack.duration);
+    if (diff > Math.max(35, sourceTrack.duration * 0.32)) {
+      return -100;
+    }
     if (diff <= 15) score += 15;
-    else if (diff <= 45) score += 6;
-    else if (diff > Math.max(60, sourceTrack.duration * 0.45)) score -= 35;
+    else if (diff <= 35) score += 6;
   }
 
-  // Prefer full-length streams over 30s previews when confidence is high
+  // Prefer full-length streams when confidence is high
   if (!candidateTrack.isPreview && candidateTrack.source === 'jiosaavn') score += 18;
   else if (!candidateTrack.isPreview && candidateTrack.source === 'audius') score += 10;
-  else if (candidateTrack.isPreview) score -= 5;
+  else if (candidateTrack.isPreview) score -= 100;
 
   return score;
 }
@@ -156,7 +199,7 @@ export function scoreFallbackTrackMatch(
 export function pickBestFallbackTrack<T extends Pick<Track, 'title' | 'artist' | 'duration' | 'source' | 'isPreview'>>(
   sourceTrack: Pick<Track, 'title' | 'artist' | 'duration'>,
   candidates: readonly T[],
-  minScore = 45
+  minScore = 55
 ): T | null {
   let best: T | null = null;
   let bestScore = minScore - 0.001;

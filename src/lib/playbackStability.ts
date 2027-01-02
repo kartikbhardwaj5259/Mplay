@@ -87,6 +87,8 @@ function normalizeMatchTokens(text: string): string[] {
     .filter((token) => token.length >= 2 && !['official', 'audio', 'video', 'lyrics', 'song', 'hd'].includes(token));
 }
 
+const HANDOFF_GENERIC_ARTISTS = new Set(['unknown', 'artist', 'various', 'music', 'top', 'viral', 'hits']);
+
 /**
  * Checks whether a JioSaavn/direct-audio candidate is genuinely the same song before
  * handing off a playing YouTube track in the background.
@@ -96,14 +98,15 @@ export function isSafeAudioHandoffMatch(
   candidateTrack: Pick<Track, 'title' | 'artist' | 'duration'>
 ): boolean {
   const sourceTitleTokens = normalizeMatchTokens(sourceTrack.title);
-  const candidateTitleTokens = new Set(normalizeMatchTokens(candidateTrack.title));
-  if (sourceTitleTokens.length === 0 || candidateTitleTokens.size === 0) {
+  const candidateTitleTokens = normalizeMatchTokens(candidateTrack.title);
+  const candidateTitleSet = new Set(candidateTitleTokens);
+  if (sourceTitleTokens.length === 0 || candidateTitleSet.size === 0) {
     return false;
   }
 
   let matchedWords = 0;
   for (const token of sourceTitleTokens) {
-    if (candidateTitleTokens.has(token)) {
+    if (candidateTitleSet.has(token)) {
       matchedWords += 1;
     }
   }
@@ -111,10 +114,24 @@ export function isSafeAudioHandoffMatch(
   if (overlapRatio < 0.5) {
     return false;
   }
+  if (candidateTitleTokens.length >= 3 && matchedWords / candidateTitleTokens.length < 0.48) {
+    return false;
+  }
+
+  const srcArtistTokens = normalizeMatchTokens(sourceTrack.artist).filter(
+    (token) => !HANDOFF_GENERIC_ARTISTS.has(token)
+  );
+  if (srcArtistTokens.length > 0) {
+    const candArtistSet = new Set(normalizeMatchTokens(`${candidateTrack.artist} ${candidateTrack.title}`));
+    const hasArtistOverlap = srcArtistTokens.some((token) => candArtistSet.has(token));
+    if (!hasArtistOverlap) {
+      return false;
+    }
+  }
 
   if (sourceTrack.duration > 0 && candidateTrack.duration > 0) {
     const diff = Math.abs(sourceTrack.duration - candidateTrack.duration);
-    if (diff > Math.max(45, sourceTrack.duration * 0.35)) {
+    if (diff > Math.max(35, sourceTrack.duration * 0.32)) {
       return false;
     }
   }
@@ -192,4 +209,47 @@ export function evaluateWatchdogAction(params: {
   }
   return { action: 'none', nextStalledTicks: nextTicks };
 }
+
+/**
+ * Generates a 0.5s 8kHz mono 16-bit signed PCM silent WAV data URI (exact zero-amplitude samples)
+ * so browsers preserve active media focus during foreground YouTube playback and handoff cleanly
+ * to direct `<audio>` streams when backgrounded.
+ */
+export function createSilentKeepaliveWavDataUri(): string {
+  const sampleRate = 8000;
+  const numSamples = 4000;
+  const dataSize = numSamples * 2;
+  const buffer = new ArrayBuffer(44 + dataSize);
+  const view = new DataView(buffer);
+  const writeStr = (offset: number, str: string) => {
+    for (let i = 0; i < str.length; i++) {
+      view.setUint8(offset + i, str.charCodeAt(i));
+    }
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + dataSize, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, dataSize, true);
+
+  const bytes = new Uint8Array(buffer);
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  if (typeof btoa === 'function') {
+    return `data:audio/wav;base64,${btoa(binary)}`;
+  }
+  return `data:audio/wav;base64,${Buffer.from(bytes).toString('base64')}`;
+}
+
 

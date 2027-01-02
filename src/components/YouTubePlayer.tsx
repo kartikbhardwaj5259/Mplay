@@ -470,6 +470,9 @@ export function YouTubePlayer({
         } else if (state === 0 && endedReportedForIdRef.current !== videoId) {
           endedReportedForIdRef.current = videoId;
           propsRef.current.onEnded();
+        } else if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+          playIntentSinceMs = Date.now();
+          nudgedForIntent = false;
         } else if (propsRef.current.isPlaying && playIntentSinceMs > 0 && !stalledReported) {
           const waitedMs = Date.now() - playIntentSinceMs;
           if (waitedMs > 1400 && !nudgedForIntent) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   classifyAudioPauseEvent,
   clampSeekSeconds,
+  createSilentKeepaliveWavDataUri,
   evaluateWatchdogAction,
   getActiveAudioEngine,
   isSafeAudioHandoffMatch,
@@ -173,6 +174,20 @@ test('isSafeAudioHandoffMatch verifies title and duration similarity for backgro
     ),
     false
   );
+  assert.equal(
+    isSafeAudioHandoffMatch(
+      { title: 'Said & Done', artist: 'Arjan Dhillon', duration: 188 },
+      { title: "When It's All Said and Done (with P. Cruz)", artist: 'Lex Rush', duration: 185 }
+    ),
+    false
+  );
+  assert.equal(
+    isSafeAudioHandoffMatch(
+      { title: 'Said & Done', artist: 'Arjan Dhillon', duration: 188 },
+      { title: 'Said & Done', artist: 'Arjan Dhillon, Qarn Mallhi', duration: 188 }
+    ),
+    true
+  );
 });
 
 test('shouldAttemptYoutubeBackgroundHandoff triggers only for playing solo youtube tracks when hidden', () => {
@@ -270,4 +285,17 @@ test('evaluateWatchdogAction resumes paused streams and recovers stalled bufferi
     { action: 'none', nextStalledTicks: 0 }
   );
 });
+
+test('createSilentKeepaliveWavDataUri produces valid 16-bit zero-sample RIFF WAV data URI', () => {
+  const uri = createSilentKeepaliveWavDataUri();
+  assert.ok(uri.startsWith('data:audio/wav;base64,'));
+  const raw = Buffer.from(uri.slice('data:audio/wav;base64,'.length), 'base64');
+  assert.equal(raw.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(raw.subarray(8, 12).toString('ascii'), 'WAVE');
+  // Every sample byte after the 44-byte WAV header is exact digital zero
+  const samples = raw.subarray(44);
+  assert.ok(samples.length > 0);
+  assert.equal(samples.every((b) => b === 0), true);
+});
+
 

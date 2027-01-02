@@ -151,12 +151,15 @@ import {
 import {
   classifyAudioPauseEvent,
   clampSeekSeconds,
+  createSilentKeepaliveWavDataUri,
   evaluateWatchdogAction,
   getActiveAudioEngine,
   resolvePlaybackErrorAction,
   shouldApplyPlaybackEpoch,
   shouldAttemptYoutubeBackgroundHandoff,
 } from './lib/playbackStability';
+
+const SILENT_KEEPALIVE_WAV_URI = createSilentKeepaliveWavDataUri();
 import {
   buildNativeMediaPayload,
   shouldSyncPositionUpdate,
@@ -372,6 +375,7 @@ export default function App() {
   const ytSeekNonceRef = useRef(0);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const keepaliveAudioRef = useRef<HTMLAudioElement | null>(null);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const clockOffsetRef = useRef(0); // serverNow - Date.now()
@@ -386,6 +390,7 @@ export default function App() {
   const lastEpochTrackKeyRef = useRef<string | null>(null);
   const streamRetryCountRef = useRef<Record<string, number>>({});
   const ytHandoffAttemptedRef = useRef<Set<string>>(new Set());
+  const ytHandoffInFlightRef = useRef<Set<string>>(new Set());
   const pendingHandoffSeekRef = useRef<{ trackId: string; positionSec: number } | null>(null);
   const lastRecoveryAttemptMsRef = useRef(0);
   const suppressAudioPauseUntilRef = useRef(0);
@@ -412,6 +417,20 @@ export default function App() {
     }
     if (Math.abs(audio.volume - targetVol) > 0.005) {
       audio.volume = targetVol;
+    }
+  }, []);
+
+  const syncKeepaliveForState = useCallback((shouldHoldFocus: boolean) => {
+    const keepalive = keepaliveAudioRef.current;
+    if (!keepalive) return;
+    if (shouldHoldFocus && !isNativeCapacitorApp()) {
+      keepalive.muted = false;
+      keepalive.volume = 1;
+      if (keepalive.paused) {
+        void keepalive.play().catch(() => {});
+      }
+    } else if (!keepalive.paused) {
+      keepalive.pause();
     }
   }, []);
 
@@ -775,7 +794,28 @@ export default function App() {
             return;
           }
           if (name === 'NotAllowedError') {
-            setAutoplayBlocked(true);
+            if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+              setAutoplayBlocked(true);
+            } else {
+              const retryInBg = () => {
+                audio.removeEventListener('canplay', retryInBg);
+                if (
+                  !cancelled &&
+                  soloPlayingRef.current &&
+                  shouldApplyPlaybackEpoch({
+                    requestEpoch,
+                    currentEpoch: playbackEpochRef.current,
+                    requestedTrackId: soloTrack.id,
+                    activeTrackId: soloTrackRef.current?.id,
+                  })
+                ) {
+                  syncAudioVolumeAndUnmute(audio);
+                  eqEngineRef.current?.resume();
+                  void audio.play().catch(() => {});
+                }
+              };
+              audio.addEventListener('canplay', retryInBg, { once: true });
+            }
             return;
           }
           // Transient buffer failure on slow CDN edge: retry once when ready
@@ -833,7 +873,6 @@ export default function App() {
         if (!isNativeCapacitorApp()) {
           eqEngineRef.current?.attachIfSafe(audio, src);
         }
-        audio.load();
         if (preservePos > 0.5) {
           setPlaybackClockDuration(soloTrack.duration || 0);
           if (audio.readyState >= 1) {
@@ -868,14 +907,6 @@ export default function App() {
       };
     }
 
-    // Fully halt and clear previous stream synchronously so songs never overlap or blend
-    suppressAudioPauseUntilRef.current = Date.now() + 1000;
-    hasStartedAudioRef.current = false;
-    audio.pause();
-    audio.removeAttribute('src');
-    audio.load();
-    loadedTrackIdRef.current = null;
-
     const syncSrc = getCachedPlayableAudioUrl(soloTrack, audioQuality);
     if (syncSrc) {
       applySoloSrcAndPlayback(syncSrc);
@@ -886,6 +917,12 @@ export default function App() {
         }
       };
     }
+
+    // Pause old stream while resolving next URL, without calling removeAttribute/load which breaks background audio focus
+    suppressAudioPauseUntilRef.current = Date.now() + 1000;
+    hasStartedAudioRef.current = false;
+    audio.pause();
+    loadedTrackIdRef.current = null;
 
     void resolvePlayableAudioUrl(soloTrack, audioQuality)
       .then((resolvedSrc) => {
@@ -937,7 +974,8 @@ export default function App() {
       const now = Date.now();
       if (now - lastRecoveryAttemptMsRef.current < 900) return;
       lastRecoveryAttemptMsRef.current = now;
-      window.setTimeout(() => {
+
+      const attemptImmediateRecovery = () => {
         const cur = activeRoomRef.current
           ? activeRoomRef.current.playback.currentTrack
           : soloTrackRef.current;
@@ -948,10 +986,16 @@ export default function App() {
           !audio.ended &&
           Boolean(audio.currentSrc)
         ) {
+          syncAudioVolumeAndUnmute(audio);
           eqEngineRef.current?.resume();
           void audio.play().catch(() => {});
         }
-      }, 180);
+      };
+
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        attemptImmediateRecovery();
+      }
+      window.setTimeout(attemptImmediateRecovery, 180);
     };
 
     const syncBuffered = () => {
@@ -1951,6 +1995,7 @@ export default function App() {
           return;
         }
         suppressAudioPauseUntilRef.current = Date.now() + 900;
+        syncKeepaliveForState(track.source === 'youtube');
         setSoloTrack((cur) => {
           if (cur) setSoloHistory((h) => [cur, ...h.filter((t) => t.id !== cur.id)].slice(0, 40));
           return track;
@@ -1967,6 +2012,7 @@ export default function App() {
       sendWs,
       showToast,
       soloTrack,
+      syncKeepaliveForState,
       triggerSongLaunch,
     ]
   );
@@ -1978,15 +2024,19 @@ export default function App() {
       if (!canControl) return;
       const curSec = getPlaybackClockSnapshot().currentTime;
       if (activeRoom.playback.isPlaying) {
+        syncKeepaliveForState(false);
         sendWs({ type: 'playback:pause', positionSec: curSec });
       } else {
+        syncKeepaliveForState(currentTrack.source === 'youtube');
         sendWs({ type: 'playback:play', positionSec: curSec });
       }
     } else {
       suppressAudioPauseUntilRef.current = Date.now() + 900;
+      const willPlay = !soloPlayingRef.current;
+      syncKeepaliveForState(willPlay && currentTrack.source === 'youtube');
       setSoloPlaying((p) => !p);
     }
-  }, [activeRoom, canControl, currentTrack, sendWs]);
+  }, [activeRoom, canControl, currentTrack, sendWs, syncKeepaliveForState]);
 
   const handleNext = useCallback(() => {
     if (activeRoom) {
@@ -2466,6 +2516,11 @@ export default function App() {
     });
   }, []);
 
+  // Synchronize silent WAV keepalive audio focus while YouTube Music is playing
+  useEffect(() => {
+    syncKeepaliveForState(isPlaying && getActiveAudioEngine(currentTrack) === 'youtube');
+  }, [currentTrack, isPlaying, syncKeepaliveForState]);
+
   // Quietly pre-warm direct HTML-audio fallbacks for playing & queued YT Music tracks while in foreground
   useEffect(() => {
     if (activeRoom || !soloTrack) return;
@@ -2474,13 +2529,14 @@ export default function App() {
     if (soloTrack.source === 'youtube' && !prewarmedFallbackRef.current.has(soloTrack.id)) {
       targets.push(soloTrack);
     }
-    const nextQueued = soloQueue[0];
-    if (
-      nextQueued &&
-      nextQueued.source === 'youtube' &&
-      !prewarmedFallbackRef.current.has(nextQueued.id)
-    ) {
-      targets.push(nextQueued);
+    for (const nextQueued of soloQueue.slice(0, 2)) {
+      if (
+        nextQueued &&
+        nextQueued.source === 'youtube' &&
+        !prewarmedFallbackRef.current.has(nextQueued.id)
+      ) {
+        targets.push(nextQueued);
+      }
     }
     if (targets.length === 0) return;
 
@@ -2517,6 +2573,9 @@ export default function App() {
         const activeTrack = activeRoomRef.current
           ? activeRoomRef.current.playback.currentTrack
           : soloTrackRef.current;
+        if (activeTrack?.source === 'youtube') {
+          ytHandoffAttemptedRef.current.delete(activeTrack.id);
+        }
         if (
           audio &&
           getActiveAudioEngine(activeTrack) === 'html-audio' &&
@@ -2533,6 +2592,7 @@ export default function App() {
       const cur = soloTrackRef.current;
       if (
         !cur ||
+        ytHandoffInFlightRef.current.has(cur.id) ||
         !shouldAttemptYoutubeBackgroundHandoff({
           inRoom: Boolean(activeRoomRef.current),
           isPlaying: isPlayingRef.current,
@@ -2544,10 +2604,10 @@ export default function App() {
         return;
       }
 
-      ytHandoffAttemptedRef.current.add(cur.id);
       const resumeAt = getPlaybackClockSnapshot().currentTime;
       const prewarmed = prewarmedFallbackRef.current.get(cur.id);
       if (prewarmed) {
+        ytHandoffAttemptedRef.current.add(cur.id);
         const alt = prewarmed.track;
         const shouldSeek = resumeAt > 2 && resumeAt < alt.duration;
         // Synchronously prime <audio> inside visibilitychange while the audio session is active
@@ -2557,7 +2617,6 @@ export default function App() {
           audio.src = prewarmed.src;
           loadedTrackIdRef.current = `${alt.id}:${audioQualityRef.current}`;
           syncAudioVolumeAndUnmute(audio);
-          audio.load();
           if (shouldSeek) {
             const restoreOnHandoff = () => {
               audio.removeEventListener('loadedmetadata', restoreOnHandoff);
@@ -2574,15 +2633,17 @@ export default function App() {
         } else if (shouldSeek) {
           pendingHandoffSeekRef.current = { trackId: alt.id, positionSec: resumeAt };
         }
+        syncKeepaliveForState(false);
         setPlaybackClockDuration(alt.duration || 0);
         setSoloTrack(alt);
         setSoloPlaying(true);
         return;
       }
 
+      ytHandoffInFlightRef.current.add(cur.id);
       const requestEpoch = playbackEpochRef.current;
       void resolveMultiSourceFallbackTrack(cur)
-        .then((alt) => {
+        .then(async (alt) => {
           if (
             playbackEpochRef.current !== requestEpoch ||
             soloTrackRef.current?.id !== cur.id ||
@@ -2591,19 +2652,35 @@ export default function App() {
           ) {
             return;
           }
+          const resolvedSrc = await resolvePlayableAudioUrl(alt, audioQualityRef.current).catch(() => '');
+          if (
+            playbackEpochRef.current !== requestEpoch ||
+            soloTrackRef.current?.id !== cur.id ||
+            !isPlayingRef.current
+          ) {
+            return;
+          }
+          ytHandoffAttemptedRef.current.add(cur.id);
+          if (resolvedSrc) {
+            prewarmedFallbackRef.current.set(cur.id, { track: alt, src: resolvedSrc });
+          }
           if (resumeAt > 2 && resumeAt < alt.duration) {
             pendingHandoffSeekRef.current = { trackId: alt.id, positionSec: resumeAt };
           }
+          syncKeepaliveForState(false);
           setPlaybackClockDuration(alt.duration || 0);
           setSoloTrack(alt);
           setSoloPlaying(true);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          ytHandoffInFlightRef.current.delete(cur.id);
+        });
     };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [syncAudioVolumeAndUnmute]);
+  }, [syncAudioVolumeAndUnmute, syncKeepaliveForState]);
 
   // Playback Stabilizer Watchdog + Wake Lock so background audio never silently freezes or stalls
   useEffect(() => {
@@ -3383,8 +3460,16 @@ export default function App() {
 
   return (
     <div className="glass-ambient flex h-dvh flex-col overflow-hidden bg-canvas text-ink">
-      {/* Hidden Real Audio Element (Audius / iTunes direct streams) */}
+      {/* Hidden Real Audio Element (Audius / JioSaavn direct streams) */}
       <audio ref={audioRef} preload="metadata" className="hidden" />
+      <audio
+        ref={keepaliveAudioRef}
+        src={SILENT_KEEPALIVE_WAV_URI}
+        loop
+        preload="auto"
+        aria-hidden="true"
+        className="hidden"
+      />
 
       {/* Hidden Official YouTube HD Audio Player Engine */}
       <YouTubePlayer

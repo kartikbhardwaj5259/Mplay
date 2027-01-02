@@ -658,13 +658,13 @@ export async function resolveMultiSourceFallbackTrack(
   const primaryQuery = queries[0];
   const [saavnTracks, audiusTracks] = await Promise.all([
     withFastTimeout(
-      searchTracksSmart({ query: primaryQuery, source: 'jiosaavn', limit: 6, signal, optional: true }),
-      3_000,
+      searchTracksSmart({ query: primaryQuery, source: 'jiosaavn', limit: 12, signal, optional: true }),
+      3_500,
       []
     ),
     withFastTimeout(
-      searchTracksSmart({ query: primaryQuery, source: 'audius', limit: 5, signal, optional: true }),
-      2_200,
+      searchTracksSmart({ query: primaryQuery, source: 'audius', limit: 6, signal, optional: true }),
+      2_400,
       []
     ),
   ]);
@@ -674,13 +674,13 @@ export async function resolveMultiSourceFallbackTrack(
   if (!match && queries[1]) {
     const [saavn2, audius2] = await Promise.all([
       withFastTimeout(
-        searchTracksSmart({ query: queries[1], source: 'jiosaavn', limit: 6, signal, optional: true }),
-        3_000,
+        searchTracksSmart({ query: queries[1], source: 'jiosaavn', limit: 12, signal, optional: true }),
+        3_500,
         []
       ),
       withFastTimeout(
-        searchTracksSmart({ query: queries[1], source: 'audius', limit: 5, signal, optional: true }),
-        2_200,
+        searchTracksSmart({ query: queries[1], source: 'audius', limit: 6, signal, optional: true }),
+        2_400,
         []
       ),
     ]);
@@ -690,6 +690,8 @@ export async function resolveMultiSourceFallbackTrack(
   if (!match) return null;
   return {
     ...match,
+    title: track.title,
+    artist: track.artist,
     artworkUrl: track.artworkUrl || match.artworkUrl,
   };
 }
