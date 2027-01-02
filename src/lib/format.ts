@@ -76,7 +76,7 @@ const STORAGE_KEYS = {
   downloads: 'soundroom_downloads_v1',
   history: 'soundroom_history_v1',
   volume: 'soundroom_volume_v1',
-  theme: 'soundroom_theme_v2',
+  theme: 'soundroom_theme_v3',
   shuffle: 'soundroom_shuffle_v1',
   repeat: 'soundroom_repeat_v1',
   visualizer: 'soundroom_visualizer_v1',
@@ -188,7 +188,7 @@ export function loadTheme(): ThemeMode {
   } catch {
     // Ignore storage errors
   }
-  return 'light';
+  return 'oled';
 }
 
 export function saveTheme(theme: ThemeMode): void {

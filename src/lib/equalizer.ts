@@ -160,6 +160,11 @@ export function createWebAudioEqualizer(): WebAudioEqualizerEngine {
     if (typeof window === 'undefined') return;
     if (!latestSettings.enabled) return;
     if (connectedAudio === audio) return;
+    // Never bind WebAudio while tab/app is backgrounded; Chromium creates the
+    // AudioContext in 'suspended' state without a foreground gesture, muting audio.
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return;
+    }
     // CRITICAL: Never bind createMediaElementSource to cross-origin CDN streams without CORS;
     // doing so permanently silences audio on that element in Chromium.
     if (!isSameOriginStreamUrl(currentSrc, window.location.origin)) {
@@ -172,6 +177,11 @@ export function createWebAudioEqualizer(): WebAudioEqualizerEngine {
 
     try {
       ctx = new AudioCtx();
+      ctx.onstatechange = () => {
+        if (ctx && ctx.state === 'suspended' && connectedAudio && !connectedAudio.paused) {
+          void ctx.resume().catch(() => {});
+        }
+      };
       const source = ctx.createMediaElementSource(audio);
       filters = EQ_FREQUENCIES.map((freq, index) => {
         const node = ctx!.createBiquadFilter();

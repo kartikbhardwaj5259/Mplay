@@ -6,6 +6,7 @@ import {
   Heart,
   ListMusic,
   MessageSquare,
+  MessageSquarePlus,
   Pause,
   Play,
   RefreshCw,
@@ -96,6 +97,7 @@ interface NowPlayingOverlayProps {
   onShareTrack: (track: Track) => void;
   onResync: () => void;
   onOpenPanel: () => void;
+  onOpenQueue?: () => void;
   onSelectArtist?: (artistName: string) => void;
 }
 
@@ -148,6 +150,7 @@ export const NowPlayingOverlay = memo(function NowPlayingOverlay({
   onShareTrack,
   onResync,
   onOpenPanel,
+  onOpenQueue,
   onSelectArtist,
 }: NowPlayingOverlayProps) {
   const clock = usePlaybackClock();
@@ -166,10 +169,34 @@ export const NowPlayingOverlay = memo(function NowPlayingOverlay({
   const skipThreshold = room ? getSkipVoteThreshold(room.members.length) : 1;
   const hasVotedSkip = skipVotes.includes(userId);
   const isFullscreen = appearance.artworkLayout === 'fullscreen';
+  const isImmersive = appearance.artworkLayout === 'immersive';
+  const isApple = appearance.artworkLayout === 'apple';
   const hdArtwork = upgradeArtworkToHd(track.artworkUrl);
-  const isPureBlackBackdrop = !isFullscreen && appearance.expandedBackdrop === 'black';
+  const isPureBlackBackdrop = !isFullscreen && !isImmersive && !isApple && appearance.expandedBackdrop === 'black';
   const cleanGenre = track.genre?.trim() || '';
   const cleanAlbum = track.album?.trim() || '';
+
+  const openQueueView = () => {
+    if (!room && onOpenQueue) {
+      onOpenQueue();
+      return;
+    }
+    onClose();
+    onOpenPanel();
+  };
+
+  const handleShareQuick = () => {
+    if (room) {
+      onShareTrack(track);
+      return;
+    }
+    const shareText = `${track.title} — ${track.artist}`;
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      void navigator.share({ title: track.title, text: shareText, url: track.permalink || window.location.href }).catch(() => {});
+      return;
+    }
+    void navigator.clipboard?.writeText(track.permalink || shareText).catch(() => {});
+  };
 
   const [backdropSrc, setBackdropSrc] = useState(() => {
     const resolved = getResolvedArtworkUrl(hdArtwork);
@@ -660,61 +687,589 @@ export const NowPlayingOverlay = memo(function NowPlayingOverlay({
         </div>
       )}
 
-      {/* Modern Top Navigation Bar */}
-      <header className="relative z-10 flex min-h-16 shrink-0 items-center justify-between gap-3 px-4 pt-[env(safe-area-inset-top,0px)] sm:px-8">
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Collapse Now Playing"
-          className={`flex h-10 w-10 items-center justify-center rounded-2xl border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
-            isFullscreen
-              ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
-              : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
-          }`}
-        >
-          <ChevronDown size={20} />
-        </button>
+      {/* Modern Top Navigation Bar (hidden on Immersive & Apple Music layouts) */}
+      {!isImmersive && !isApple && (
+        <header className="relative z-10 flex min-h-16 shrink-0 items-center justify-between gap-3 px-4 pt-[env(safe-area-inset-top,0px)] sm:px-8">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Collapse Now Playing"
+            className={`flex h-10 w-10 items-center justify-center rounded-2xl border transition-all duration-150 hover:scale-105 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+              isFullscreen
+                ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
+                : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
+            }`}
+          >
+            <ChevronDown size={20} />
+          </button>
 
-        <div
-          className={`flex max-w-[240px] items-center gap-2 rounded-2xl border px-3.5 py-1.5 text-center shadow-xs sm:max-w-sm ${
-            isFullscreen
-              ? 'border-white/18 bg-black/70 text-white'
-              : 'border-line bg-panel text-ink'
-          }`}
-        >
-          <span className={isPlaying ? 'text-accent' : 'text-ink-subtle'}>
-            <EqualizerBars playing={isPlaying} size="sm" />
-          </span>
-          <p className="truncate text-[11px] font-bold tracking-wide">
-            {room ? `${room.name} · ${room.code}` : cleanGenre || 'Now Playing'}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            onClose();
-            onOpenPanel();
-          }}
-          aria-label={room ? 'Open room chat and queue' : 'Open playback queue'}
-          className={`flex h-10 items-center gap-2 rounded-2xl border px-3.5 text-xs font-bold transition-all duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-2 focus-visible:outline-accent whitespace-nowrap shrink-0 ${
-            isFullscreen
-              ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
-              : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
-          }`}
-        >
-          {room ? <MessageSquare size={15} /> : <ListMusic size={15} />}
-          <span className="hidden sm:inline">{room ? 'Room' : 'Queue'}</span>
-          {!room && queueCount > 0 && (
-            <span className="font-mono-tabular flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 text-[10.5px] font-bold text-accent">
-              {queueCount}
+          <div
+            className={`flex max-w-[240px] items-center gap-2 rounded-2xl border px-3.5 py-1.5 text-center shadow-xs sm:max-w-sm ${
+              isFullscreen
+                ? 'border-white/18 bg-black/70 text-white'
+                : 'border-line bg-panel text-ink'
+            }`}
+          >
+            <span className={isPlaying ? 'text-accent' : 'text-ink-subtle'}>
+              <EqualizerBars playing={isPlaying} size="sm" />
             </span>
-          )}
-        </button>
-      </header>
+            <p className="truncate text-[11px] font-bold tracking-wide">
+              {room ? `${room.name} · ${room.code}` : cleanGenre || 'Now Playing'}
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={openQueueView}
+            aria-label={room ? 'Open room chat and queue' : 'Open playback queue'}
+            className={`flex h-10 items-center gap-2 rounded-2xl border px-3.5 text-xs font-bold transition-all duration-150 hover:scale-[1.03] active:scale-95 focus-visible:outline-2 focus-visible:outline-accent whitespace-nowrap shrink-0 ${
+              isFullscreen
+                ? 'border-white/18 bg-black/70 text-white hover:bg-black/85'
+                : 'border-line bg-panel text-ink shadow-xs hover:bg-surface'
+            }`}
+          >
+            {room ? <MessageSquare size={15} /> : <ListMusic size={15} />}
+            <span className="hidden sm:inline">{room ? 'Room' : 'Queue'}</span>
+            {!room && queueCount > 0 && (
+              <span className="font-mono-tabular flex h-5 min-w-5 items-center justify-center rounded-full bg-accent-soft px-1.5 text-[10.5px] font-bold text-accent">
+                {queueCount}
+              </span>
+            )}
+          </button>
+        </header>
+      )}
 
       {/* Main Content Stage */}
-      {isFullscreen ? (
+      {isImmersive ? (
+        <div
+          data-testid="expanded-immersive-stage"
+          className="relative flex h-full w-full flex-col overflow-hidden bg-[#0E0D0C] text-white"
+        >
+          {/* Ambient Blurred Fill behind desktop column */}
+          {backdropSrc && (
+            <img
+              src={backdropSrc}
+              alt=""
+              aria-hidden="true"
+              referrerPolicy="no-referrer"
+              decoding="sync"
+              className="pointer-events-none absolute inset-0 hidden h-full w-full scale-115 object-cover opacity-35 blur-3xl saturate-150 sm:block"
+            />
+          )}
+
+          <div className="relative mx-auto flex h-full w-full max-w-[460px] flex-col justify-between overflow-hidden bg-[#0F0E0D] shadow-2xl">
+            {/* Edge-to-Edge Top Artwork with Seamless Bottom Gradient Fade */}
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-[66%]">
+              <CoverArt
+                src={hdArtwork}
+                alt={track.title}
+                loading="eager"
+                fetchPriority="high"
+                decoding="sync"
+                className="h-full w-full object-cover object-top"
+                iconSize={96}
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/45 via-black/15 to-transparent"
+              />
+              <div
+                aria-hidden="true"
+                className="absolute inset-x-0 bottom-0 h-[58%]"
+                style={{
+                  background:
+                    'linear-gradient(to bottom, rgba(15,14,13,0) 0%, rgba(15,14,13,0.58) 42%, rgba(15,14,13,0.94) 76%, #0F0E0D 100%)',
+                }}
+              />
+            </div>
+
+            {/* Floating Top Circular Controls */}
+            <header className="relative z-10 flex items-center justify-between px-4 pt-[calc(1rem+env(safe-area-inset-top,0px))]">
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Collapse Now Playing"
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-transform active:scale-95 hover:bg-black/65"
+              >
+                <ChevronDown size={20} />
+              </button>
+
+              <button
+                type="button"
+                onClick={openQueueView}
+                aria-label={room ? 'Open room chat and queue' : 'Open playback queue'}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md transition-transform active:scale-95 hover:bg-black/65"
+              >
+                {room ? <MessageSquare size={18} /> : <ListMusic size={18} />}
+              </button>
+            </header>
+
+            {/* Borderless Lower Control Stack (Matches Photo 2) */}
+            <div
+              data-testid="expanded-player-controller"
+              className="animate-console-rise relative z-10 mt-auto flex flex-col gap-5 px-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))]"
+            >
+              {/* Title/Artist Left + Share/Heart Pills Right */}
+              <div className="flex items-end justify-between gap-3">
+                <div key={`np-imm-${track.id}`} className="animate-song-enter min-w-0 flex-1">
+                  <h2
+                    title={track.title}
+                    className="font-display line-clamp-2 text-[25px] font-bold leading-tight tracking-tight text-white"
+                  >
+                    {track.title}
+                  </h2>
+                  {onSelectArtist ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectArtist(track.artist)}
+                      className="mt-1 block max-w-full truncate text-left text-[15px] font-medium text-white/85 hover:underline"
+                    >
+                      {track.artist}
+                    </button>
+                  ) : (
+                    <p className="mt-1 truncate text-[15px] font-medium text-white/85">
+                      {track.artist}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2 pb-0.5">
+                  <button
+                    type="button"
+                    onClick={handleShareQuick}
+                    aria-label="Share track"
+                    className="flex h-10 w-12 items-center justify-center rounded-full bg-white/16 text-white backdrop-blur-md transition-all active:scale-95 hover:bg-white/24"
+                  >
+                    <Share2 size={18} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(track)}
+                    aria-label={isLiked ? 'Unlike track' : 'Like track'}
+                    className={`flex h-10 w-12 items-center justify-center rounded-full backdrop-blur-md transition-all active:scale-95 ${
+                      isLiked
+                        ? 'bg-white text-[#0B0C0E]'
+                        : 'bg-white/16 text-white hover:bg-white/24'
+                    }`}
+                  >
+                    <Heart
+                      size={18}
+                      fill={isLiked ? 'currentColor' : 'none'}
+                      className={isLiked ? 'animate-heart-pop' : ''}
+                    />
+                  </button>
+                </div>
+              </div>
+
+              {/* Seek Slider & Timestamps */}
+              <div className="flex flex-col gap-1.5">
+                <SeekSlider
+                  styleMode={appearance.sliderStyle}
+                  currentTime={currentTime}
+                  duration={effectiveDuration}
+                  bufferedSeconds={bufferedSeconds}
+                  isPlaying={isPlaying}
+                  canControl={canControl}
+                  trackId={track.id}
+                  onSeek={onSeek}
+                  onScrubPreview={setScrubTime}
+                />
+                <div className="flex items-center justify-between text-xs font-semibold text-white/75">
+                  <span className="font-mono-tabular">{formatDuration(clampedTime)}</span>
+                  <span className="font-mono-tabular">{formatDuration(effectiveDuration)}</span>
+                </div>
+              </div>
+
+              {/* Huge White Rounded-Pill Play/Pause + Circular Prev/Next */}
+              <div className="flex items-center justify-center gap-4">
+                <button
+                  type="button"
+                  onClick={onPrev}
+                  disabled={!canControl}
+                  aria-label="Previous track"
+                  className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md transition-transform active:scale-95 hover:bg-white/22 disabled:opacity-40"
+                >
+                  <SkipBack size={22} fill="currentColor" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="expanded-play-button"
+                  onClick={onTogglePlay}
+                  disabled={!canControl}
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                  className="flex h-[68px] flex-1 max-w-[205px] items-center justify-center gap-2.5 rounded-[24px] bg-white px-6 text-lg font-bold text-[#0B0C0E] shadow-[0_18px_40px_-10px_rgba(0,0,0,0.65)] transition-all hover:scale-[1.02] active:scale-95 disabled:opacity-50"
+                >
+                  {isPlaying ? (
+                    <>
+                      <Pause size={22} fill="currentColor" />
+                      <span>Pause</span>
+                    </>
+                  ) : (
+                    <>
+                      <Play size={22} fill="currentColor" />
+                      <span>Play</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onNext}
+                  disabled={!canControl}
+                  aria-label="Next track"
+                  className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full bg-white/15 text-white backdrop-blur-md transition-transform active:scale-95 hover:bg-white/22 disabled:opacity-40"
+                >
+                  <SkipForward size={22} fill="currentColor" />
+                </button>
+              </div>
+
+              {/* Bottom Utility Bar + Circular ⋮ Options Button */}
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <div className="flex flex-1 items-center justify-around rounded-2xl border border-white/10 bg-white/10 p-1 backdrop-blur-md">
+                  <button
+                    type="button"
+                    onClick={openQueueView}
+                    aria-label="Open queue"
+                    className="flex h-10 w-10 items-center justify-center rounded-xl text-white/85 transition-colors hover:bg-white/12 hover:text-white"
+                  >
+                    <ListMusic size={18} />
+                  </button>
+
+                  <SleepTimerMenu
+                    variant="immersive"
+                    activeMinutes={sleepTimerMinutes}
+                    remainingSec={sleepTimerRemainingSec}
+                    onSelect={onSetSleepTimer}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={onToggleShuffle}
+                    aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
+                    aria-pressed={shuffle}
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                      shuffle
+                        ? 'bg-white/22 text-white'
+                        : 'text-white/85 hover:bg-white/12 hover:text-white'
+                    }`}
+                  >
+                    <Shuffle size={18} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={room ? () => { onClose(); onOpenPanel(); } : onQueueSimilar}
+                    aria-label={room ? 'Open room chat' : 'Add related tracks to queue'}
+                    className="flex h-10 w-10 items-center justify-center rounded-xl text-white/85 transition-colors hover:bg-white/12 hover:text-white"
+                  >
+                    <MessageSquarePlus size={18} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={onCycleRepeat}
+                    aria-label={`Repeat mode: ${repeatMode}`}
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                      repeatMode !== 'off'
+                        ? 'bg-white/22 text-white'
+                        : 'text-white/85 hover:bg-white/12 hover:text-white'
+                    }`}
+                  >
+                    {repeatMode === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
+                  </button>
+                </div>
+
+                <NowPlayingOptionsMenu
+                  inRoom={Boolean(room)}
+                  autoplay={autoplay}
+                  audioQuality={audioQuality}
+                  theme={theme}
+                  accentTheme={accentTheme}
+                  appearance={appearance}
+                  triggerVariant="circle"
+                  onToggleAutoplay={onToggleAutoplay}
+                  onQueueSimilar={onQueueSimilar}
+                  onChangeAudioQuality={onChangeAudioQuality}
+                  onChangeTheme={onChangeTheme}
+                  onChangeAccentTheme={onChangeAccentTheme}
+                  onChangeAppearance={onChangeAppearance}
+                  onOpenEqualizerSettings={onOpenEqualizerSettings}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : isApple ? (
+        <div
+          data-testid="expanded-apple-stage"
+          className="relative flex h-full w-full flex-col overflow-hidden bg-[#141416] text-white"
+        >
+          {/* Lush Apple Music Blurred Chromatic Artwork Backdrop */}
+          <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+            {backdropSrc && (
+              <img
+                src={backdropSrc}
+                alt=""
+                referrerPolicy="no-referrer"
+                decoding="sync"
+                className="h-full w-full scale-125 object-cover object-center blur-3xl saturate-[1.9] opacity-85 transition-all duration-700"
+              />
+            )}
+            <div className="absolute inset-0 bg-gradient-to-b from-black/35 via-black/42 to-black/78" />
+          </div>
+
+          {/* Centered Apple Music Grab Handle + Top Collapse */}
+          <div className="relative z-10 flex shrink-0 items-center justify-center pt-[calc(0.8rem+env(safe-area-inset-top,0px))] pb-1">
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Collapse Now Playing"
+              className="flex h-6 w-16 items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-white"
+            >
+              <span className="h-1.5 w-10 rounded-full bg-white/40 transition-colors hover:bg-white/70" />
+            </button>
+          </div>
+
+          {/* Responsive Apple Music Body */}
+          <div
+            ref={scrollContainerRef}
+            className="smooth-scroll-area relative z-10 mx-auto flex min-h-0 w-full max-w-[1140px] flex-1 flex-col justify-between overflow-y-auto px-6 pt-2 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] sm:px-10 lg:grid lg:grid-cols-12 lg:items-center lg:gap-14 lg:py-8"
+          >
+            {/* Artwork with iconic Apple Music shrink-on-pause spring */}
+            <div className="flex min-h-0 flex-1 w-full items-center justify-center py-2 lg:col-span-6 lg:py-0">
+              <div
+                key={`apple-art-${track.id}`}
+                data-testid="expanded-artwork-frame"
+                className={`relative aspect-square w-[min(84vw,42dvh)] max-w-[390px] sm:w-[min(68vw,46dvh)] sm:max-w-[440px] lg:w-full lg:max-w-[min(520px,64dvh)] overflow-hidden rounded-[16px] sm:rounded-[20px] bg-black/30 transition-all duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-transform ${
+                  isPlaying
+                    ? 'scale-100 shadow-[0_32px_80px_-14px_rgba(0,0,0,0.72)]'
+                    : 'scale-[0.86] shadow-[0_14px_34px_-10px_rgba(0,0,0,0.5)]'
+                }`}
+              >
+                <CoverArt
+                  src={hdArtwork}
+                  alt={track.title}
+                  loading="eager"
+                  fetchPriority="high"
+                  decoding="sync"
+                  className="h-full w-full rounded-[inherit] object-cover"
+                  iconSize={88}
+                />
+              </div>
+            </div>
+
+            {/* Borderless Apple Music Controls Column */}
+            <div
+              data-testid="expanded-player-controller"
+              className="animate-console-rise mx-auto flex w-full max-w-[430px] shrink-0 flex-col gap-5 pt-2 lg:col-span-6 lg:max-w-[460px] lg:pt-0"
+            >
+              {/* Title/Artist Left + Like & More Circle Buttons Right */}
+              <div className="flex items-center justify-between gap-3">
+                <div key={`np-apple-${track.id}`} className="animate-song-enter min-w-0 flex-1">
+                  <h2
+                    title={track.title}
+                    className="font-display truncate text-[22px] font-bold tracking-tight text-white sm:text-2xl"
+                  >
+                    {track.title}
+                  </h2>
+                  {onSelectArtist ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectArtist(track.artist)}
+                      className="mt-0.5 block max-w-full truncate text-left text-[17px] font-medium text-white/72 transition-colors hover:text-white hover:underline"
+                    >
+                      {track.artist}
+                    </button>
+                  ) : (
+                    <p className="mt-0.5 truncate text-[17px] font-medium text-white/72">
+                      {track.artist}
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onToggleLike(track)}
+                    aria-label={isLiked ? 'Unlike track' : 'Like track'}
+                    className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md transition-all active:scale-95 ${
+                      isLiked
+                        ? 'bg-white text-[#0B0C0E]'
+                        : 'bg-white/16 text-white hover:bg-white/24'
+                    }`}
+                  >
+                    <Heart
+                      size={17}
+                      fill={isLiked ? 'currentColor' : 'none'}
+                      className={isLiked ? 'animate-heart-pop' : ''}
+                    />
+                  </button>
+
+                  <NowPlayingOptionsMenu
+                    inRoom={Boolean(room)}
+                    autoplay={autoplay}
+                    audioQuality={audioQuality}
+                    theme={theme}
+                    accentTheme={accentTheme}
+                    appearance={appearance}
+                    triggerVariant="circle"
+                    circleSize="sm"
+                    menuPlacement="bottom"
+                    onToggleAutoplay={onToggleAutoplay}
+                    onQueueSimilar={onQueueSimilar}
+                    onChangeAudioQuality={onChangeAudioQuality}
+                    onChangeTheme={onChangeTheme}
+                    onChangeAccentTheme={onChangeAccentTheme}
+                    onChangeAppearance={onChangeAppearance}
+                    onOpenEqualizerSettings={onOpenEqualizerSettings}
+                  />
+                </div>
+              </div>
+
+              {/* Scrubber & Elapsed / Remaining Time */}
+              <div className="flex flex-col gap-1.5">
+                <SeekSlider
+                  styleMode={appearance.sliderStyle}
+                  currentTime={currentTime}
+                  duration={effectiveDuration}
+                  bufferedSeconds={bufferedSeconds}
+                  isPlaying={isPlaying}
+                  canControl={canControl}
+                  trackId={track.id}
+                  onSeek={onSeek}
+                  onScrubPreview={setScrubTime}
+                />
+                <div className="flex items-center justify-between text-[11.5px] font-semibold text-white/65">
+                  <span className="font-mono-tabular">{formatDuration(clampedTime)}</span>
+                  <span className="font-mono-tabular">
+                    -{formatDuration(formatRemainingSeconds(clampedTime, effectiveDuration))}
+                  </span>
+                </div>
+              </div>
+
+              {/* Centered Apple Music Transport Row */}
+              <div className="flex items-center justify-center gap-8 py-1">
+                <button
+                  type="button"
+                  onClick={onPrev}
+                  disabled={!canControl}
+                  aria-label="Previous track"
+                  className="flex h-12 w-12 items-center justify-center rounded-full text-white transition-transform active:scale-90 hover:bg-white/10 disabled:opacity-40"
+                >
+                  <SkipBack size={28} fill="currentColor" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="expanded-play-button"
+                  onClick={onTogglePlay}
+                  disabled={!canControl}
+                  aria-label={isPlaying ? 'Pause' : 'Play'}
+                  className="flex h-16 w-20 items-center justify-center rounded-[22px] bg-white/18 text-white backdrop-blur-md transition-all hover:scale-105 hover:bg-white/26 active:scale-95 disabled:opacity-40"
+                >
+                  {isPlaying ? (
+                    <Pause size={30} fill="currentColor" />
+                  ) : (
+                    <Play size={30} fill="currentColor" className="translate-x-0.5" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onNext}
+                  disabled={!canControl}
+                  aria-label="Next track"
+                  className="flex h-12 w-12 items-center justify-center rounded-full text-white transition-transform active:scale-90 hover:bg-white/10 disabled:opacity-40"
+                >
+                  <SkipForward size={28} fill="currentColor" />
+                </button>
+              </div>
+
+              {/* Apple Music Volume Bar */}
+              <div className="flex items-center gap-3 px-0.5">
+                <button
+                  type="button"
+                  onClick={onToggleMute}
+                  aria-label={isMuted ? 'Unmute' : 'Mute'}
+                  className="text-white/65 transition-colors hover:text-white"
+                >
+                  <VolumeX size={15} />
+                </button>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={isMuted ? 0 : volume}
+                  onChange={(e) => onVolumeChange(Number(e.target.value))}
+                  aria-label="Volume"
+                  className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/22 accent-white"
+                />
+                <Volume2 size={16} className="shrink-0 text-white/65" />
+              </div>
+
+              {/* Bottom Apple Music Utility Icons */}
+              <div className="flex items-center justify-around pt-1">
+                <button
+                  type="button"
+                  onClick={onToggleShuffle}
+                  aria-label={shuffle ? 'Disable shuffle' : 'Enable shuffle'}
+                  aria-pressed={shuffle}
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                    shuffle ? 'bg-white/22 text-white' : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  <Shuffle size={18} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleShareQuick}
+                  aria-label="Share track"
+                  className="flex h-10 w-10 items-center justify-center rounded-xl text-white/70 transition-colors hover:text-white"
+                >
+                  <Share2 size={18} />
+                </button>
+
+                <SleepTimerMenu
+                  variant="immersive"
+                  activeMinutes={sleepTimerMinutes}
+                  remainingSec={sleepTimerRemainingSec}
+                  onSelect={onSetSleepTimer}
+                />
+
+                <button
+                  type="button"
+                  onClick={onCycleRepeat}
+                  aria-label={`Repeat mode: ${repeatMode}`}
+                  className={`flex h-10 w-10 items-center justify-center rounded-xl transition-colors ${
+                    repeatMode !== 'off'
+                      ? 'bg-white/22 text-white'
+                      : 'text-white/70 hover:text-white'
+                  }`}
+                >
+                  {repeatMode === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openQueueView}
+                  aria-label={room ? 'Open room chat and queue' : 'Open playback queue'}
+                  className="relative flex h-10 w-10 items-center justify-center rounded-xl text-white/75 transition-colors hover:text-white"
+                >
+                  {room ? <MessageSquare size={18} /> : <ListMusic size={19} />}
+                  {!room && queueCount > 0 && (
+                    <span className="font-mono-tabular absolute -top-0.5 -right-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-white px-1 text-[9px] font-bold text-[#0B0C0E]">
+                      {queueCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : isFullscreen ? (
         <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-end px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] pt-4 sm:px-8 sm:pb-[calc(2rem+env(safe-area-inset-bottom,0px))]">
           <div
             data-testid="expanded-player-controller"

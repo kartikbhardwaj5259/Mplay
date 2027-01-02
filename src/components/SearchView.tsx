@@ -132,39 +132,39 @@ export const SearchView = memo(function SearchView({
             </div>
           </form>
 
-          {/* Enlarged Search History Popup while typing */}
+          {/* Compact Search History Popup while typing */}
           {hasQuery && inputFocused && filteredHistory.length > 0 && (
             <div
               role="region"
               aria-label="Search history suggestions"
-              className="animate-popup-in absolute right-0 left-0 top-[calc(100%+10px)] z-30 max-h-[65vh] overflow-y-auto rounded-2xl border border-line bg-panel shadow-2xl"
+              className="animate-popup-in absolute right-0 left-0 top-[calc(100%+8px)] z-30 max-h-[50vh] overflow-y-auto rounded-2xl border border-line bg-panel shadow-2xl"
             >
-              <div className="flex items-center justify-between border-b border-line px-5 py-3">
-                <span className="text-sm font-bold text-ink-muted">History</span>
+              <div className="flex items-center justify-between border-b border-line px-4 py-2">
+                <span className="text-xs font-bold text-ink-muted">History</span>
                 <button
                   type="button"
                   onClick={() => {
                     onClearHistory();
                     setInputFocused(false);
                   }}
-                  className="text-sm font-bold text-accent hover:underline"
+                  className="text-xs font-bold text-accent hover:underline"
                 >
                   Clear
                 </button>
               </div>
               <ul className="divide-y divide-line/60">
                 {filteredHistory.map((entry) => (
-                  <li key={entry.query} className="flex items-center gap-1 pr-2.5 hover:bg-surface/65">
+                  <li key={entry.query} className="flex items-center gap-1 pr-2 hover:bg-surface/65">
                     <button
                       type="button"
                       onClick={() => {
                         onSelectHistory(entry);
                         setInputFocused(false);
                       }}
-                      className="flex min-h-[58px] min-w-0 flex-1 items-center gap-3.5 px-5 py-3.5 text-left"
+                      className="flex min-h-[42px] min-w-0 flex-1 items-center gap-2.5 px-4 py-2 text-left"
                     >
-                      <Clock size={19} className="shrink-0 text-ink-subtle" />
-                      <span className="truncate text-base font-semibold text-ink sm:text-lg">
+                      <Clock size={14} className="shrink-0 text-ink-subtle" />
+                      <span className="truncate text-sm font-semibold text-ink">
                         {entry.query}
                       </span>
                     </button>
@@ -172,9 +172,9 @@ export const SearchView = memo(function SearchView({
                       type="button"
                       onClick={() => onRemoveHistory(entry.query)}
                       aria-label={`Remove ${entry.query} from search history`}
-                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-ink-subtle hover:bg-surface hover:text-ink"
+                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-ink-subtle hover:bg-surface hover:text-ink"
                     >
-                      <X size={17} />
+                      <X size={14} />
                     </button>
                   </li>
                 ))}
@@ -184,18 +184,18 @@ export const SearchView = memo(function SearchView({
         </div>
       </div>
 
-      {/* Idle View: Enlarged Search History Grid (Zero Recommendations, Zero Source Options) */}
+      {/* Idle View: Compact Search History Grid */}
       {!hasQuery ? (
-        <section data-testid="search-history-section" className="space-y-5 pb-8">
+        <section data-testid="search-history-section" className="space-y-3 pb-6">
           <div className="flex items-center justify-between">
-            <h2 className="font-display text-2xl font-extrabold tracking-tight text-ink sm:text-3xl">
+            <h2 className="font-display text-base font-bold tracking-tight text-ink sm:text-lg">
               History
             </h2>
             {searchHistory.length > 0 && (
               <button
                 type="button"
                 onClick={onClearHistory}
-                className="min-h-[44px] rounded-xl px-4 text-sm font-bold text-accent transition-colors hover:bg-accent-soft sm:text-base whitespace-nowrap shrink-0"
+                className="min-h-[32px] rounded-lg px-2.5 text-xs font-bold text-accent transition-colors hover:bg-accent-soft whitespace-nowrap shrink-0"
               >
                 Clear
               </button>
@@ -203,15 +203,15 @@ export const SearchView = memo(function SearchView({
           </div>
 
           {searchHistory.length === 0 ? (
-            <div className="flex min-h-[220px] items-center justify-center rounded-3xl border border-line bg-panel px-6 py-10 text-base font-medium text-ink-muted sm:min-h-[260px] sm:text-lg">
+            <div className="flex min-h-[120px] items-center justify-center rounded-2xl border border-line bg-panel px-5 py-6 text-xs font-medium text-ink-muted sm:text-sm">
               No recent searches
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:gap-5 xl:grid-cols-3">
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
               {searchHistory.map((entry) => (
                 <div
                   key={entry.query}
-                  className="group flex min-h-[86px] items-center overflow-hidden rounded-3xl border border-line bg-panel transition-colors hover:border-accent/60 sm:min-h-[98px] lg:min-h-[112px]"
+                  className="group flex min-h-[42px] items-center overflow-hidden rounded-xl border border-line bg-panel transition-all duration-150 hover:border-accent/60 active:scale-[0.98]"
                 >
                   <button
                     type="button"
@@ -219,24 +219,22 @@ export const SearchView = memo(function SearchView({
                       onSelectHistory(entry);
                       setInputFocused(false);
                     }}
-                    className="flex h-full min-w-0 flex-1 items-center gap-4 px-5 py-4 text-left sm:gap-5 sm:px-6 sm:py-5"
+                    className="flex h-full min-w-0 flex-1 items-center gap-2 px-2.5 py-1.5 text-left"
                   >
-                    <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-surface text-ink-subtle transition-colors group-hover:text-accent sm:h-14 sm:w-14">
-                      <Clock size={24} />
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface text-ink-subtle transition-colors group-hover:text-accent">
+                      <Clock size={14} />
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-base font-bold text-ink group-hover:text-accent sm:text-lg lg:text-xl">
-                        {entry.query}
-                      </span>
+                    <span className="min-w-0 flex-1 truncate text-xs font-semibold text-ink group-hover:text-accent sm:text-sm">
+                      {entry.query}
                     </span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onRemoveHistory(entry.query)}
                     aria-label={`Remove ${entry.query}`}
-                    className="flex h-full min-w-[56px] items-center justify-center border-l border-line px-3.5 text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
+                    className="flex h-full min-w-[34px] items-center justify-center border-l border-line px-2 text-ink-subtle transition-colors hover:bg-surface hover:text-ink"
                   >
-                    <X size={19} />
+                    <X size={14} />
                   </button>
                 </div>
               ))}

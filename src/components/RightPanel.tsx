@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -7,7 +7,10 @@ import {
   Copy,
   FastForward,
   ListMusic,
+  Lock,
+  LockOpen,
   Play,
+  Plus,
   Send,
   Share2,
   Trash2,
@@ -29,6 +32,13 @@ import {
   getInitials,
 } from '../lib/format';
 import { getSkipVoteThreshold } from '../lib/roomVotes';
+import {
+  QUEUE_FILTER_TABS,
+  computeQueueSummary,
+  filterQueueTracks,
+  type QueueFilterId,
+} from '../lib/queueFilters';
+import { upgradeArtworkToHd } from '../lib/nativeMediaControls';
 import { CoverArt } from './CoverArt';
 
 interface RightPanelProps {
@@ -36,6 +46,7 @@ interface RightPanelProps {
   onTabChange: (tab: RightPanelTab) => void;
   room: RoomState | null;
   localQueue: Track[];
+  suggestedTracks?: Track[];
   currentTrack: Track | null;
   user: UserProfile;
   canControl: boolean;
@@ -44,6 +55,7 @@ interface RightPanelProps {
   onSendChat: (text: string, track?: Track) => void;
   onSendReaction: (emoji: string) => void;
   onPlayTrack: (track: Track) => void;
+  onAddToQueue?: (track: Track) => void;
   onUpvoteQueueItem: (trackId: string) => void;
   onVoteSkip: () => void;
   onRemoveQueueItem: (trackId: string, index: number) => void;
@@ -61,6 +73,7 @@ export function RightPanel({
   onTabChange,
   room,
   localQueue,
+  suggestedTracks = [],
   currentTrack,
   user,
   canControl,
@@ -69,6 +82,7 @@ export function RightPanel({
   onSendChat,
   onSendReaction,
   onPlayTrack,
+  onAddToQueue,
   onUpvoteQueueItem,
   onVoteSkip,
   onRemoveQueueItem,
@@ -82,6 +96,8 @@ export function RightPanel({
 }: RightPanelProps) {
   const [draft, setDraft] = useState('');
   const [copied, setCopied] = useState(false);
+  const [queueFilter, setQueueFilter] = useState<QueueFilterId>('all');
+  const [queueLocked, setQueueLocked] = useState(false);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   const queue = room ? room.queue : localQueue;
@@ -91,6 +107,22 @@ export function RightPanel({
   const hasVotedSkip = skipVotes.includes(user.id);
   const members: RoomMember[] = room ? room.members : [];
   const messages: ChatMessage[] = room ? room.messages : [];
+  const canReorder = canControl && !queueLocked;
+
+  const queueSummary = useMemo(
+    () => computeQueueSummary(currentTrack, queue),
+    [currentTrack, queue]
+  );
+  const filteredQueue = useMemo(
+    () => filterQueueTracks(queue, queueFilter),
+    [queue, queueFilter]
+  );
+  const filteredSuggested = useMemo(() => {
+    const queuedIds = new Set(queue.map((t) => t.id));
+    if (currentTrack) queuedIds.add(currentTrack.id);
+    const available = suggestedTracks.filter((t) => !queuedIds.has(t.id));
+    return filterQueueTracks(available, queueFilter).slice(0, 8);
+  }, [suggestedTracks, queue, currentTrack, queueFilter]);
 
   useEffect(() => {
     if (activeTab === 'chat') {
@@ -351,27 +383,73 @@ export function RightPanel({
       {/* Queue Tab */}
       {activeTab === 'queue' && (
         <div className="flex min-h-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-line px-4 py-2.5">
-            <span className="text-xs text-ink-muted">
-              {room ? 'Synced room queue' : 'Up next'}
-            </span>
-            {queue.length > 0 && canControl && (
+          <div className="flex items-center justify-between gap-2 border-b border-line px-4 py-2.5">
+            <div className="min-w-0">
+              <p className="truncate text-sm font-bold text-ink">
+                {currentTrack ? currentTrack.title : room ? 'Synced room queue' : 'Up next'}
+              </p>
+              <p className="font-mono-tabular text-[11px] font-medium text-ink-muted">
+                {queueSummary.subtitle}
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {queue.length > 0 && canReorder && (
+                <button
+                  type="button"
+                  onClick={onClearQueue}
+                  className="rounded-full px-2.5 py-1 text-[11px] font-semibold text-ink-muted hover:bg-surface hover:text-ink"
+                >
+                  Clear
+                </button>
+              )}
               <button
                 type="button"
-                onClick={onClearQueue}
-                className="text-xs font-medium text-ink-muted hover:text-ink"
+                onClick={() => setQueueLocked((v) => !v)}
+                aria-pressed={queueLocked}
+                aria-label={queueLocked ? 'Unlock queue order' : 'Lock queue order'}
+                className={`flex h-8 w-8 items-center justify-center rounded-full border transition-colors ${
+                  queueLocked
+                    ? 'border-accent bg-ink text-canvas'
+                    : 'border-line bg-surface text-ink-muted hover:text-ink'
+                }`}
               >
-                Clear
+                {queueLocked ? <Lock size={14} /> : <LockOpen size={14} />}
               </button>
-            )}
+            </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-3.5">
+          {/* Filter Chips */}
+          <div
+            role="tablist"
+            aria-label="Filter queue tracks"
+            className="no-scrollbar flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-line/60 px-3.5 py-2"
+          >
+            {QUEUE_FILTER_TABS.map((tab) => {
+              const active = queueFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setQueueFilter(tab.id)}
+                  className={`rounded-full px-3 py-1 text-[11px] font-bold transition-all whitespace-nowrap shrink-0 ${
+                    active
+                      ? 'bg-[#111318] text-white dark:bg-[#EAECEF] dark:text-[#0B0C0E]'
+                      : 'bg-surface text-ink-muted hover:bg-surface-hover hover:text-ink'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="smooth-scroll-area flex-1 overflow-y-auto p-3.5">
             {currentTrack && (
-              <div className="mb-4">
-                <div className="mb-1.5 flex items-center justify-between px-1">
-                  <p className="text-[11px] font-medium text-ink-subtle">Now Playing</p>
-                  {room && (
+              <div className="mb-3.5">
+                {room && (
+                  <div className="mb-1.5 flex items-center justify-end px-1">
                     <button
                       type="button"
                       onClick={onVoteSkip}
@@ -388,37 +466,37 @@ export function RightPanel({
                         {skipVotes.length}/{skipThreshold}
                       </span>
                     </button>
-                  )}
-                </div>
-                <div className="flex items-center gap-2.5 rounded-lg bg-accent-soft p-2.5">
+                  </div>
+                )}
+                <div className="flex items-center gap-2.5 rounded-full bg-[#111318] p-2 pr-3.5 text-white shadow-sm dark:bg-[#EAECEF] dark:text-[#0B0C0E]">
                   <CoverArt
-                    src={currentTrack.artworkUrl}
+                    src={upgradeArtworkToHd(currentTrack.artworkUrl)}
                     alt={currentTrack.title}
-                    className="h-10 w-10 shrink-0 rounded border border-line"
-                    iconSize={16}
+                    className="h-10 w-10 shrink-0 rounded-full border border-white/20 dark:border-black/15"
+                    iconSize={15}
                   />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-xs font-semibold text-accent">
+                    <p className="truncate text-xs font-bold text-white dark:text-[#0B0C0E]">
                       {currentTrack.title}
                     </p>
-                    <p className="truncate text-[11px] text-ink-muted">{currentTrack.artist}</p>
+                    <p className="truncate text-[11px] font-medium text-white/75 dark:text-[#4B5058]">
+                      {currentTrack.artist} ·{' '}
+                      <span className="font-mono-tabular">{formatDuration(currentTrack.duration)}</span>
+                    </p>
                   </div>
-                  <span className="font-mono-tabular shrink-0 text-[11px] text-ink-muted">
-                    {formatDuration(currentTrack.duration)}
-                  </span>
                 </div>
               </div>
             )}
 
-            <p className="mb-1.5 px-1 text-[11px] font-medium text-ink-subtle">Up Next</p>
-
-            {queue.length === 0 ? (
-              <div className="flex flex-col items-center justify-center gap-3 py-10 text-center">
+            {filteredQueue.length === 0 ? (
+              <div className="flex flex-col items-center justify-center gap-3 py-8 text-center">
                 <ListMusic size={22} strokeWidth={1.5} className="text-ink-subtle" />
                 <div className="space-y-1">
-                  <p className="text-xs font-medium text-ink">Queue is empty</p>
+                  <p className="text-xs font-medium text-ink">
+                    {queue.length === 0 ? 'Queue is empty' : 'No matching tracks'}
+                  </p>
                   <p className="max-w-[200px] text-[11px] text-ink-muted">
-                    Add tracks from Discover or Search to keep the music playing.
+                    Add tracks from Discover, Search, or Suggested picks below.
                   </p>
                 </div>
                 <button
@@ -430,31 +508,38 @@ export function RightPanel({
                 </button>
               </div>
             ) : (
-              <div className="divide-y divide-line">
-                {queue.map((track, idx) => {
+              <div className="space-y-1">
+                {filteredQueue.map((track, idx) => {
+                  const originalIdx = queue.indexOf(track);
                   const voters = queueVotes[track.id] ?? [];
                   const hasUpvoted = voters.includes(user.id);
                   return (
                     <div
                       key={`${track.id}-${idx}`}
-                      className="group flex items-center gap-2 py-2 hover:bg-surface/40 px-1 rounded-md"
+                      className="group flex items-center gap-2 rounded-xl px-1.5 py-1.5 hover:bg-surface/55"
                     >
                       <button
                         type="button"
                         onClick={() => onPlayTrack(track)}
-                        className="h-9 w-9 shrink-0 overflow-hidden rounded border border-line"
+                        className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-line"
                         aria-label={`Play ${track.title}`}
                       >
-                        <CoverArt src={track.artworkUrl} alt={track.title} className="h-9 w-9" iconSize={14} />
+                        <CoverArt
+                          src={upgradeArtworkToHd(track.artworkUrl)}
+                          alt={track.title}
+                          className="h-9 w-9"
+                          iconSize={14}
+                        />
                       </button>
                       <button
                         type="button"
                         onClick={() => onPlayTrack(track)}
                         className="min-w-0 flex-1 text-left"
                       >
-                        <p className="truncate text-xs font-medium text-ink">{track.title}</p>
+                        <p className="truncate text-xs font-semibold text-ink">{track.title}</p>
                         <p className="truncate text-[11px] text-ink-muted">
-                          {track.artist} · <span className="font-mono-tabular">{formatDuration(track.duration)}</span>
+                          {track.artist} ·{' '}
+                          <span className="font-mono-tabular">{formatDuration(track.duration)}</span>
                         </p>
                       </button>
 
@@ -475,14 +560,14 @@ export function RightPanel({
                         </button>
                       )}
 
-                      {canControl && (
+                      {canReorder && originalIdx >= 0 && (
                         <div className="hidden items-center group-hover:flex group-focus-within:flex">
                           {!room && (
                             <>
                               <button
                                 type="button"
-                                disabled={idx === 0}
-                                onClick={() => onMoveQueueItem(idx, idx - 1)}
+                                disabled={originalIdx === 0}
+                                onClick={() => onMoveQueueItem(originalIdx, originalIdx - 1)}
                                 aria-label="Move up"
                                 className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface hover:text-ink disabled:opacity-30"
                               >
@@ -490,8 +575,8 @@ export function RightPanel({
                               </button>
                               <button
                                 type="button"
-                                disabled={idx === queue.length - 1}
-                                onClick={() => onMoveQueueItem(idx, idx + 1)}
+                                disabled={originalIdx === queue.length - 1}
+                                onClick={() => onMoveQueueItem(originalIdx, originalIdx + 1)}
                                 aria-label="Move down"
                                 className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface hover:text-ink disabled:opacity-30"
                               >
@@ -501,7 +586,7 @@ export function RightPanel({
                           )}
                           <button
                             type="button"
-                            onClick={() => onRemoveQueueItem(track.id, idx)}
+                            onClick={() => onRemoveQueueItem(track.id, originalIdx)}
                             aria-label={`Remove ${track.title}`}
                             className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface hover:text-accent"
                           >
@@ -512,6 +597,55 @@ export function RightPanel({
                     </div>
                   );
                 })}
+              </div>
+            )}
+
+            {filteredSuggested.length > 0 && (
+              <div className="mt-5 border-t border-line pt-3.5">
+                <p className="mb-2 px-1 text-sm font-bold text-ink">Suggested</p>
+                <div className="space-y-1">
+                  {filteredSuggested.map((track) => (
+                    <div
+                      key={`rp-sug-${track.id}`}
+                      className="flex items-center gap-2 rounded-xl px-1.5 py-1.5 hover:bg-surface/55"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onPlayTrack(track)}
+                        className="h-9 w-9 shrink-0 overflow-hidden rounded-lg border border-line"
+                        aria-label={`Play ${track.title}`}
+                      >
+                        <CoverArt
+                          src={upgradeArtworkToHd(track.artworkUrl)}
+                          alt={track.title}
+                          className="h-9 w-9"
+                          iconSize={14}
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onPlayTrack(track)}
+                        className="min-w-0 flex-1 text-left"
+                      >
+                        <p className="truncate text-xs font-semibold text-ink">{track.title}</p>
+                        <p className="truncate text-[11px] text-ink-muted">
+                          {track.artist} ·{' '}
+                          <span className="font-mono-tabular">{formatDuration(track.duration)}</span>
+                        </p>
+                      </button>
+                      {onAddToQueue && (
+                        <button
+                          type="button"
+                          onClick={() => onAddToQueue(track)}
+                          aria-label={`Add ${track.title} to queue`}
+                          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-muted hover:bg-surface hover:text-ink"
+                        >
+                          <Plus size={14} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

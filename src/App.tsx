@@ -113,6 +113,7 @@ import { HistoryView } from './components/HistoryView';
 import { SettingsView } from './components/SettingsView';
 import { BottomGlassNav } from './components/BottomGlassNav';
 import { NowPlayingOverlay } from './components/NowPlayingOverlay';
+import { QueueOverlay } from './components/QueueOverlay';
 import { ProfileModal } from './components/ProfileModal';
 import { CreateRoomModal } from './components/CreateRoomModal';
 import { ArtistProfileModal } from './components/ArtistProfileModal';
@@ -258,6 +259,7 @@ export default function App() {
   const [mobileRightOpen, setMobileRightOpen] = useState(false);
   const [nowPlayingOpen, setNowPlayingOpen] = useState(false);
   const [nowPlayingMounted, setNowPlayingMounted] = useState(false);
+  const [queueOverlayOpen, setQueueOverlayOpen] = useState(false);
   const nowPlayingCloseTimerRef = useRef<number | null>(null);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showCreateRoomModal, setShowCreateRoomModal] = useState(false);
@@ -396,6 +398,22 @@ export default function App() {
   likedTracksRef.current = likedTracks;
   const historyRef = useRef<HistoryRecord[]>(history);
   historyRef.current = history;
+  const volumeRef = useRef(volume);
+  volumeRef.current = volume;
+  const isMutedRef = useRef(isMuted);
+  isMutedRef.current = isMuted;
+
+  const syncAudioVolumeAndUnmute = useCallback((audio: HTMLAudioElement | null) => {
+    if (!audio) return;
+    const muted = isMutedRef.current;
+    const targetVol = muted ? 0 : Math.min(Math.max(volumeRef.current, 0), 1);
+    if (audio.muted !== muted) {
+      audio.muted = muted;
+    }
+    if (Math.abs(audio.volume - targetVol) > 0.005) {
+      audio.volume = targetVol;
+    }
+  }, []);
 
   profileRef.current = profile;
   rightTabRef.current = rightTab;
@@ -611,6 +629,7 @@ export default function App() {
           hasStartedAudioRef.current = false;
           audio.src = src;
           loadedTrackIdRef.current = loadKey;
+          syncAudioVolumeAndUnmute(audio);
           if (!isNativeCapacitorApp()) {
             eqEngineRef.current?.attachIfSafe(audio, src);
           }
@@ -810,6 +829,7 @@ export default function App() {
         }
         audio.src = src;
         loadedTrackIdRef.current = loadKey;
+        syncAudioVolumeAndUnmute(audio);
         if (!isNativeCapacitorApp()) {
           eqEngineRef.current?.attachIfSafe(audio, src);
         }
@@ -903,12 +923,10 @@ export default function App() {
     };
   }, [activeRoom, soloTrack, soloPlaying, audioQuality]);
 
-  // Keep volume applied
+  // Keep volume and unmute state synchronized
   useEffect(() => {
-    if (audioRef.current) {
-      audioRef.current.volume = isMuted ? 0 : volume;
-    }
-  }, [volume, isMuted]);
+    syncAudioVolumeAndUnmute(audioRef.current);
+  }, [volume, isMuted, syncAudioVolumeAndUnmute]);
 
   // Audio element events & resilient background recovery
   useEffect(() => {
@@ -964,6 +982,7 @@ export default function App() {
     const handlePlaying = () => {
       hasStartedAudioRef.current = true;
       setAutoplayBlocked(false);
+      syncAudioVolumeAndUnmute(audio);
     };
     const handleExternalPause = () => {
       const decision = classifyAudioPauseEvent({
@@ -991,6 +1010,7 @@ export default function App() {
       }
     };
     const handleLoadedMetadata = () => {
+      syncAudioVolumeAndUnmute(audio);
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setPlaybackClockDuration(audio.duration);
       }
@@ -2294,6 +2314,10 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (queueOverlayOpen) {
+          setQueueOverlayOpen(false);
+          return;
+        }
         if (selectedArtistName) {
           setSelectedArtistName(null);
           return;
@@ -2352,6 +2376,7 @@ export default function App() {
     handleTogglePlay,
     mobileRightOpen,
     nowPlayingOpen,
+    queueOverlayOpen,
     selectedArtistName,
     showCreateRoomModal,
     showProfileModal,
@@ -2488,6 +2513,7 @@ export default function App() {
 
       if (document.visibilityState === 'visible') {
         const audio = audioRef.current;
+        syncAudioVolumeAndUnmute(audio);
         const activeTrack = activeRoomRef.current
           ? activeRoomRef.current.playback.currentTrack
           : soloTrackRef.current;
@@ -2530,9 +2556,7 @@ export default function App() {
           suppressAudioPauseUntilRef.current = Date.now() + 1200;
           audio.src = prewarmed.src;
           loadedTrackIdRef.current = `${alt.id}:${audioQualityRef.current}`;
-          if (!isNativeCapacitorApp()) {
-            eqEngineRef.current?.attachIfSafe(audio, prewarmed.src);
-          }
+          syncAudioVolumeAndUnmute(audio);
           audio.load();
           if (shouldSeek) {
             const restoreOnHandoff = () => {
@@ -2579,7 +2603,7 @@ export default function App() {
 
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, []);
+  }, [syncAudioVolumeAndUnmute]);
 
   // Playback Stabilizer Watchdog + Wake Lock so background audio never silently freezes or stalls
   useEffect(() => {
@@ -2606,6 +2630,7 @@ export default function App() {
         : soloTrackRef.current;
       const audio = audioRef.current;
       if (!audio) return;
+      syncAudioVolumeAndUnmute(audio);
 
       const curTime = audio.currentTime || 0;
       const evalResult = evaluateWatchdogAction({
@@ -4006,6 +4031,7 @@ export default function App() {
               }}
               room={activeRoom}
               localQueue={soloQueue}
+              suggestedTracks={autoQueueCandidates}
               currentTrack={currentTrack}
               user={profile}
               canControl={canControl}
@@ -4014,6 +4040,7 @@ export default function App() {
               onSendChat={handleSendChat}
               onSendReaction={handleSendReaction}
               onPlayTrack={handlePlayTrack}
+              onAddToQueue={handleAddToQueue}
               onUpvoteQueueItem={handleUpvoteQueueItem}
               onVoteSkip={handleVoteSkip}
               onRemoveQueueItem={handleRemoveQueueItem}
@@ -4046,6 +4073,7 @@ export default function App() {
                 }}
                 room={activeRoom}
                 localQueue={soloQueue}
+                suggestedTracks={autoQueueCandidates}
                 currentTrack={currentTrack}
                 user={profile}
                 canControl={canControl}
@@ -4054,6 +4082,7 @@ export default function App() {
                 onSendChat={handleSendChat}
                 onSendReaction={handleSendReaction}
                 onPlayTrack={handlePlayTrack}
+                onAddToQueue={handleAddToQueue}
                 onUpvoteQueueItem={handleUpvoteQueueItem}
                 onVoteSkip={handleVoteSkip}
                 onRemoveQueueItem={handleRemoveQueueItem}
@@ -4136,9 +4165,36 @@ export default function App() {
           onShareTrack={handleShareTrackToChat}
           onResync={handleResync}
           onOpenPanel={handleOpenPanelFromOverlay}
+          onOpenQueue={() => setQueueOverlayOpen(true)}
           onSelectArtist={handleSelectArtist}
         />
       )}
+
+      {/* Photo 1 Full-Screen Queue Sheet */}
+      <QueueOverlay
+        open={queueOverlayOpen}
+        currentTrack={currentTrack}
+        queue={activeRoom ? activeRoom.queue : soloQueue}
+        suggestedTracks={autoQueueCandidates}
+        isPlaying={isPlaying}
+        canControl={canControl}
+        inRoom={Boolean(activeRoom)}
+        likedIds={likedIds}
+        shuffle={shuffle}
+        repeatMode={repeatMode}
+        sleepTimerMinutes={sleepTimer.durationMinutes}
+        sleepTimerRemainingSec={sleepTimerRemainingSec}
+        onClose={() => setQueueOverlayOpen(false)}
+        onPlayTrack={handlePlayTrack}
+        onAddToQueue={handleAddToQueue}
+        onRemoveQueueItem={handleRemoveQueueItem}
+        onMoveQueueItem={handleMoveQueueItem}
+        onClearQueue={handleClearQueue}
+        onToggleLike={handleToggleLike}
+        onToggleShuffle={handleToggleShuffle}
+        onCycleRepeat={handleCycleRepeat}
+        onSetSleepTimer={handleSetSleepTimer}
+      />
 
       {/* Singer / Artist Profile Modal */}
       {selectedArtistName && (

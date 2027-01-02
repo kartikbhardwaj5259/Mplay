@@ -1,4 +1,4 @@
-export type SearchHistorySource = 'youtube' | 'all' | 'jiosaavn' | 'audius' | 'itunes';
+export type SearchHistorySource = 'youtube' | 'all' | 'jiosaavn' | 'audius';
 
 export interface SearchHistoryEntry {
   query: string;
@@ -72,8 +72,7 @@ export function loadSearchHistory(): SearchHistoryEntry[] {
         obj.source === 'youtube' ||
         obj.source === 'all' ||
         obj.source === 'jiosaavn' ||
-        obj.source === 'audius' ||
-        obj.source === 'itunes'
+        obj.source === 'audius'
           ? obj.source
           : 'youtube';
       const searchedAt =

@@ -457,7 +457,6 @@ export function RoomStage({
                       : item.source === 'youtube'
                         ? ' · YouTube HD'
                         : ''}
-                    {item.isPreview ? ' · 30s preview' : ''}
                   </p>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">

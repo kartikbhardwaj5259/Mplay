@@ -410,12 +410,9 @@ export const PlayerBar = memo(function PlayerBar({
                   }`}
                 >
                   <span className="min-w-0 truncate">{track.artist}</span>
-                  {(track.source === 'jiosaavn' || track.source === 'youtube' || track.isPreview) && (
+                  {(track.source === 'jiosaavn' || track.source === 'youtube') && (
                     <span className="shrink-0 whitespace-nowrap">
-                      {track.source === 'jiosaavn' || track.source === 'youtube'
-                        ? ` · ${formatTrackQualityLabel(track)}`
-                        : ''}
-                      {track.isPreview ? ' · 30s preview' : ''}
+                      {` · ${formatTrackQualityLabel(track)}`}
                     </span>
                   )}
                 </div>

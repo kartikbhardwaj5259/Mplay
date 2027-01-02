@@ -651,6 +651,5 @@ export function parseYouTubeWebVideos(
 export function formatTrackQualityLabel(track: Pick<Track, 'source' | 'isPreview'>): string {
   if (track.source === 'jiosaavn') return 'HD 320kbps';
   if (track.source === 'youtube') return 'YouTube HD';
-  if (track.isPreview) return '30s Preview';
   return 'Full Track';
 }

@@ -10,7 +10,7 @@ interface SleepTimerMenuProps {
   activeMinutes: SleepTimerMinutes | null;
   remainingSec: number;
   onSelect: (minutes: SleepTimerMinutes | null) => void;
-  variant?: 'bar' | 'pill';
+  variant?: 'bar' | 'pill' | 'immersive';
 }
 
 export function SleepTimerMenu({
@@ -51,15 +51,19 @@ export function SleepTimerMenu({
   };
 
   const triggerClass =
-    variant === 'pill'
+    variant === 'immersive'
       ? isActive
-        ? 'flex h-9 items-center gap-1.5 rounded-full border border-accent/35 bg-accent-soft px-3 text-accent transition-all active:scale-95 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
-        : 'flex h-9 w-9 items-center justify-center rounded-full border border-line bg-panel text-ink-muted transition-all hover:text-ink active:scale-95 shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
-      : `flex h-8 items-center justify-center gap-1 rounded-full transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
-          isActive
-            ? 'w-8 bg-accent-soft text-accent hover:bg-accent/15 sm:w-auto sm:px-2.5'
-            : 'w-8 text-ink-muted hover:bg-surface/80 hover:text-ink'
-        }`;
+        ? 'flex h-10 items-center justify-center gap-1 rounded-xl bg-white/22 px-2.5 text-white transition-all active:scale-95 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-white'
+        : 'flex h-10 w-10 items-center justify-center rounded-xl text-white/85 transition-all hover:bg-white/12 hover:text-white active:scale-95 shrink-0 focus-visible:outline-2 focus-visible:outline-white'
+      : variant === 'pill'
+        ? isActive
+          ? 'flex h-9 items-center gap-1.5 rounded-full border border-accent/35 bg-accent-soft px-3 text-accent transition-all active:scale-95 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
+          : 'flex h-9 w-9 items-center justify-center rounded-full border border-line bg-panel text-ink-muted transition-all hover:text-ink active:scale-95 shrink-0 focus-visible:outline-2 focus-visible:outline-accent'
+        : `flex h-8 items-center justify-center gap-1 rounded-full transition-colors whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+            isActive
+              ? 'w-8 bg-accent-soft text-accent hover:bg-accent/15 sm:w-auto sm:px-2.5'
+              : 'w-8 text-ink-muted hover:bg-surface/80 hover:text-ink'
+          }`;
 
   return (
     <div ref={containerRef} className="relative shrink-0">
@@ -76,11 +80,14 @@ export function SleepTimerMenu({
         title={isActive ? `Sleep timer: ${countdown} remaining` : 'Sleep timer'}
         className={triggerClass}
       >
-        <Moon size={variant === 'pill' ? 14 : 15} className={isActive ? 'fill-accent/20' : ''} />
+        <Moon
+          size={variant === 'immersive' ? 18 : variant === 'pill' ? 14 : 15}
+          className={isActive ? 'fill-current/20' : ''}
+        />
         {isActive && (
           <span
             className={`font-mono-tabular text-[11px] font-semibold ${
-              variant === 'pill' ? 'inline' : 'hidden sm:inline'
+              variant === 'pill' || variant === 'immersive' ? 'inline' : 'hidden sm:inline'
             }`}
           >
             {countdown}

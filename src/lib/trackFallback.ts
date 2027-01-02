@@ -92,6 +92,9 @@ export function scoreFallbackTrackMatch(
   sourceTrack: Pick<Track, 'title' | 'artist' | 'duration'>,
   candidateTrack: Pick<Track, 'title' | 'artist' | 'duration' | 'source' | 'isPreview'>
 ): number {
+  if (candidateTrack.isPreview || candidateTrack.source === 'itunes') {
+    return -100;
+  }
   const srcTitleLower = sourceTrack.title.toLowerCase();
   const candCombinedLower = `${candidateTrack.title} ${candidateTrack.artist}`.toLowerCase();
 

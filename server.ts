@@ -241,7 +241,7 @@ function validateTrack(raw: unknown): Track | null {
   if (!raw || typeof raw !== 'object') return null;
   const t = raw as Record<string, unknown>;
   const source: TrackSource | null =
-    t.source === 'jiosaavn' || t.source === 'youtube' || t.source === 'audius' || t.source === 'itunes'
+    t.source === 'jiosaavn' || t.source === 'youtube' || t.source === 'audius'
       ? t.source
       : null;
   if (!source) return null;
@@ -249,7 +249,6 @@ function validateTrack(raw: unknown): Track | null {
   if (source === 'jiosaavn' && !isValidJioSaavnId(sourceId)) return null;
   if (source === 'youtube' && !isValidYouTubeId(sourceId)) return null;
   if (source === 'audius' && !/^[a-zA-Z0-9]{1,24}$/.test(sourceId)) return null;
-  if (source === 'itunes' && !/^[0-9]{1,20}$/.test(sourceId)) return null;
 
   const title = sanitizeText(t.title, 180);
   const artist = sanitizeText(t.artist, 140);
@@ -307,7 +306,7 @@ function validateTrack(raw: unknown): Track | null {
     streamUrl,
     downloadUrl,
     downloadable: source !== 'youtube',
-    isPreview: source === 'itunes',
+    isPreview: false,
     playCount: typeof t.playCount === 'number' && Number.isFinite(t.playCount) ? t.playCount : undefined,
     favoriteCount:
       typeof t.favoriteCount === 'number' && Number.isFinite(t.favoriteCount) ? t.favoriteCount : undefined,
@@ -1567,18 +1566,7 @@ app.get('/api/tracks/trending', async (req: Request, res: Response) => {
   } catch (err) {
     console.warn('Audius trending fallback unavailable:', err);
   }
-  try {
-    const itunesQuery = getSaavnGenreQueries(genre)[0] || 'top hits';
-    const itunesTracks = await searchItunes(itunesQuery, limit);
-    res.json({
-      tracks:
-        parsedSeed !== undefined
-          ? rotateFreshTracks({ tracks: itunesTracks, seenIds: excludeIds, seed: parsedSeed, limit })
-          : itunesTracks,
-    });
-  } catch {
-    res.json({ tracks: [] });
-  }
+  res.json({ tracks: [] });
 });
 
 app.get('/api/tracks/search', async (req: Request, res: Response) => {
@@ -1613,12 +1601,6 @@ app.get('/api/tracks/search', async (req: Request, res: Response) => {
       return;
     }
 
-    if (source === 'itunes') {
-      const tracks = await searchItunes(query, limit);
-      res.json({ tracks });
-      return;
-    }
-
     if (source === 'audius') {
       const tracks = await searchAudius(query, limit);
       res.json({ tracks });
@@ -1626,17 +1608,15 @@ app.get('/api/tracks/search', async (req: Request, res: Response) => {
     }
 
     if (source === 'all') {
-      const [ytTracks, saavnTracks, audiusTracks, itunesTracks] = await Promise.allSettled([
-        searchYouTubeMusic(query, Math.ceil(limit * 0.55)),
-        searchJioSaavn(query, Math.ceil(limit * 0.25), 'All Genres'),
-        searchAudius(query, Math.ceil(limit * 0.1)),
-        searchItunes(query, Math.ceil(limit * 0.1)),
+      const [ytTracks, saavnTracks, audiusTracks] = await Promise.allSettled([
+        searchYouTubeMusic(query, Math.ceil(limit * 0.6)),
+        searchJioSaavn(query, Math.ceil(limit * 0.3), 'All Genres'),
+        searchAudius(query, Math.ceil(limit * 0.15)),
       ]);
       const combined: Track[] = [
         ...(ytTracks.status === 'fulfilled' ? ytTracks.value : []),
         ...(saavnTracks.status === 'fulfilled' ? saavnTracks.value : []),
         ...(audiusTracks.status === 'fulfilled' ? audiusTracks.value : []),
-        ...(itunesTracks.status === 'fulfilled' ? itunesTracks.value : []),
       ];
       res.json({ tracks: dedupeTracks(combined) });
       return;

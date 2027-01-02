@@ -19,12 +19,12 @@ test('normalizeAppearanceSettings falls back to defaults for invalid or partial 
   assert.equal(DEFAULT_APPEARANCE_SETTINGS.uiMotion, 'lively');
   assert.equal(DEFAULT_APPEARANCE_SETTINGS.artworkMotion, 'breathe');
   assert.equal(DEFAULT_APPEARANCE_SETTINGS.sliderStyle, 'squeezy');
-  assert.equal(DEFAULT_APPEARANCE_SETTINGS.paletteStyle, 'modern');
+  assert.equal(DEFAULT_APPEARANCE_SETTINGS.paletteStyle, 'monochrome');
   assert.deepEqual(normalizeAppearanceSettings(null), DEFAULT_APPEARANCE_SETTINGS);
   assert.deepEqual(
     normalizeAppearanceSettings({
       glassIntensity: 'invalid',
-      artworkLayout: 'framed',
+      artworkLayout: 'immersive',
       density: 'compact',
       fontFamily: 'roboto',
       fontScale: 'huge',
@@ -44,7 +44,7 @@ test('normalizeAppearanceSettings falls back to defaults for invalid or partial 
     {
       ...DEFAULT_APPEARANCE_SETTINGS,
       glassIntensity: 'balanced',
-      artworkLayout: 'framed',
+      artworkLayout: 'immersive',
       density: 'compact',
       fontFamily: 'roboto',
       fontScale: 'default',
@@ -71,9 +71,13 @@ test('normalizeAppearanceSettings falls back to defaults for invalid or partial 
     'squeezy',
   );
   assert.equal(
-    normalizeAppearanceSettings({ sliderStyle: 'standard-buffer', paletteStyle: 'monochrome' })
+    normalizeAppearanceSettings({ sliderStyle: 'standard-buffer', paletteStyle: 'modern' })
       .paletteStyle,
-    'monochrome',
+    'modern',
+  );
+  assert.equal(
+    normalizeAppearanceSettings({ artworkLayout: 'apple' }).artworkLayout,
+    'apple',
   );
 });
 
@@ -122,7 +126,7 @@ test('applyAppearanceToDocument sets and clears dataset attributes', () => {
   assert.equal(fakeRoot.dataset.uiMotion, 'lively');
   assert.equal(fakeRoot.dataset.artworkMotion, 'breathe');
   assert.equal(fakeRoot.dataset.sliderStyle, 'squeezy');
-  assert.equal(fakeRoot.dataset.paletteStyle, 'modern');
+  assert.equal(fakeRoot.dataset.paletteStyle, 'monochrome');
   assert.equal(fakeRoot.dataset.reducedMotion, undefined);
 
   applyAppearanceToDocument({ ...DEFAULT_APPEARANCE_SETTINGS, sliderStyle: 'slim' }, fakeRoot);

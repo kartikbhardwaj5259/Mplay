@@ -295,7 +295,7 @@ export function SettingsView({
     const themeLabel = theme === 'oled' ? 'Pure Black' : theme === 'dark' ? 'Dark' : 'Light';
     const accentLabel = getAccentThemeOption(accentTheme).label;
     const paletteLabel =
-      PALETTE_STYLE_OPTIONS.find((p) => p.id === appearance.paletteStyle)?.label ?? 'Modern';
+      PALETTE_STYLE_OPTIONS.find((p) => p.id === appearance.paletteStyle)?.label ?? 'Monochrome';
     const sliderLabel =
       SLIDER_STYLE_OPTIONS.find((s) => s.id === appearance.sliderStyle)?.label ?? 'Squeezy';
     const miniBgLabel =
@@ -802,16 +802,18 @@ export function SettingsView({
               <div>
                 <p className="text-sm font-bold text-ink">Expanded Player Layout</p>
                 <p className="text-xs text-ink-muted">
-                  Display giant framed artwork above controls or edge-to-edge full screen.
+                  Choose Framed studio art, Immersive edge fade, Apple Music, or Full Screen cover art.
                 </p>
               </div>
               <div
                 role="group"
                 aria-label="Expanded player artwork layout"
-                className="inline-flex items-center gap-1 rounded-full bg-surface p-1 self-start sm:self-auto"
+                className="inline-flex flex-wrap items-center gap-1 rounded-full bg-surface p-1 self-start sm:self-auto"
               >
                 {([
                   { id: 'framed', label: 'Framed' },
+                  { id: 'immersive', label: 'Immersive' },
+                  { id: 'apple', label: 'Apple Music' },
                   { id: 'fullscreen', label: 'Full Screen' },
                 ] as Array<{ id: ArtworkLayout; label: string }>).map((item) => (
                   <button

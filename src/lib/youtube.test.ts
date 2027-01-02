@@ -208,7 +208,6 @@ test('genre query helper and track quality label work cleanly', () => {
   assert.ok(getYouTubeGenreQuery('Lo-Fi').toLowerCase().includes('lofi'));
   assert.equal(formatTrackQualityLabel({ source: 'youtube', isPreview: false }), 'YouTube HD');
   assert.equal(formatTrackQualityLabel({ source: 'audius', isPreview: false }), 'Full Track');
-  assert.equal(formatTrackQualityLabel({ source: 'itunes', isPreview: true }), '30s Preview');
 });
 
 test('extractYouTubeMusicSearchJson and extractYouTubeWebInitialData decode embedded JSON cleanly', () => {

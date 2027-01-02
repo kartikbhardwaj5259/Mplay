@@ -18,10 +18,10 @@ test('normalizeSearchSource falls back to YT Music for missing or invalid values
   assert.equal(normalizeSearchSource(null), 'youtube');
   assert.equal(normalizeSearchSource(''), 'youtube');
   assert.equal(normalizeSearchSource('spotify'), 'youtube');
+  assert.equal(normalizeSearchSource('itunes'), 'youtube');
   assert.equal(normalizeSearchSource('jiosaavn'), 'jiosaavn');
   assert.equal(normalizeSearchSource('all'), 'all');
   assert.equal(normalizeSearchSource('audius'), 'audius');
-  assert.equal(normalizeSearchSource('itunes'), 'itunes');
 });
 
 test('getSearchSourceLabel resolves human-readable source names', () => {
@@ -29,5 +29,4 @@ test('getSearchSourceLabel resolves human-readable source names', () => {
   assert.equal(getSearchSourceLabel('all'), 'All');
   assert.equal(getSearchSourceLabel('jiosaavn'), 'HD 320kbps');
   assert.equal(getSearchSourceLabel('audius'), 'Audius');
-  assert.equal(getSearchSourceLabel('itunes'), 'Previews');
 });

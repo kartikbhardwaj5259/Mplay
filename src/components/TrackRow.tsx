@@ -80,27 +80,34 @@ export const TrackRow = memo(function TrackRow({
 
   return (
     <div
+      data-current-track={isCurrent ? 'true' : undefined}
       style={
         typeof staggerIndex === 'number'
           ? ({ '--stagger-index': Math.min(staggerIndex, 10) } as CSSProperties)
           : undefined
       }
-      className={`track-row-virtual group relative grid items-center transition-[background-color,transform] duration-150 active:scale-[0.985] ${
+      className={`track-row-virtual group relative grid items-center transition-[background-color,transform,border-radius] duration-200 active:scale-[0.985] ${
         typeof staggerIndex === 'number' ? 'animate-row-in' : ''
       } ${
         compactColumn
-          ? 'grid-cols-[50px_minmax(0,1fr)_auto] gap-3 px-3 py-2'
+          ? 'grid-cols-[48px_minmax(0,1fr)_auto] gap-3 px-3 py-2'
           : 'grid-cols-[56px_minmax(0,1fr)_auto] gap-3.5 px-3 py-2.5 sm:grid-cols-[60px_minmax(0,1.5fr)_minmax(0,0.8fr)_56px_auto]'
       } ${menuOpen ? 'z-30' : 'z-0'} ${isLaunching ? 'animate-song-launch' : ''} ${
-        isCurrent ? 'bg-accent-soft' : 'hover:bg-surface/70'
+        isCurrent
+          ? 'my-1 rounded-full bg-[#111318] px-3.5 text-white shadow-[0_10px_28px_-10px_rgba(0,0,0,0.45)] dark:bg-[#EAECEF] dark:text-[#0B0C0E]'
+          : 'rounded-2xl hover:bg-surface/70'
       }`}
     >
       <button
         type="button"
         onClick={() => onPlay(track)}
         aria-label={activePlaying ? `Pause ${track.title}` : `Play ${track.title}`}
-        className={`ui-thumb-radius relative shrink-0 overflow-hidden border border-line bg-surface shadow-xs transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
-          compactColumn ? 'h-[50px] w-[50px]' : 'h-14 w-14 sm:h-[60px] sm:w-[60px]'
+        className={`relative shrink-0 overflow-hidden bg-surface shadow-xs transition-transform duration-150 active:scale-95 focus-visible:outline-2 focus-visible:outline-accent ${
+          isCurrent
+            ? 'rounded-full border border-white/25 dark:border-black/15'
+            : 'ui-thumb-radius border border-line'
+        } ${
+          compactColumn ? 'h-[48px] w-[48px]' : 'h-14 w-14 sm:h-[58px] sm:w-[58px]'
         }`}
       >
         <CoverArt
@@ -116,7 +123,7 @@ export const TrackRow = memo(function TrackRow({
           />
         )}
         <span
-          className={`absolute inset-0 flex items-center justify-center bg-black/48 text-white transition-opacity duration-150 ${
+          className={`absolute inset-0 flex items-center justify-center bg-black/45 text-white transition-opacity duration-150 ${
             isCurrent ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
           }`}
         >
@@ -139,18 +146,24 @@ export const TrackRow = memo(function TrackRow({
           <span
             className={`block w-full truncate font-bold tracking-tight transition-colors ${
               compactColumn ? 'text-[13.5px] leading-snug' : 'text-[14.5px]'
-            } ${isCurrent ? 'text-accent' : 'text-ink'}`}
+            } ${isCurrent ? 'text-white dark:text-[#0B0C0E]' : 'text-ink'}`}
           >
             {track.title}
           </span>
         </button>
-        <div className="mt-0.5 flex w-full min-w-0 items-center text-xs font-medium text-ink-muted">
+        <div
+          className={`mt-0.5 flex w-full min-w-0 items-center text-xs font-medium ${
+            isCurrent ? 'text-white/75 dark:text-[#4B5058]' : 'text-ink-muted'
+          }`}
+        >
           {onSelectArtist ? (
             <button
               type="button"
               onClick={() => onSelectArtist(track.artist)}
               title={`Open ${track.artist} profile`}
-              className="min-w-0 truncate text-left transition-colors hover:text-accent hover:underline focus-visible:outline-2 focus-visible:outline-accent"
+              className={`min-w-0 truncate text-left transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-accent ${
+                isCurrent ? 'hover:text-white dark:hover:text-black' : 'hover:text-accent'
+              }`}
             >
               {track.artist}
             </button>
@@ -159,14 +172,12 @@ export const TrackRow = memo(function TrackRow({
           )}
           {(track.source === 'jiosaavn' ||
             track.source === 'youtube' ||
-            (compactColumn && track.duration > 0) ||
-            track.isPreview) && (
+            (compactColumn && track.duration > 0)) && (
             <span className="shrink-0 whitespace-nowrap">
               {track.source === 'jiosaavn' || track.source === 'youtube'
                 ? ` · ${formatTrackQualityLabel(track)}`
                 : ''}
               {compactColumn && track.duration > 0 ? ` · ${formatDuration(track.duration)}` : ''}
-              {track.isPreview ? ' · 30s preview' : ''}
             </span>
           )}
         </div>
@@ -174,11 +185,19 @@ export const TrackRow = memo(function TrackRow({
 
       {!compactColumn && (
         <>
-          <span className="hidden truncate text-xs font-medium text-ink-muted sm:block">
+          <span
+            className={`hidden truncate text-xs font-medium sm:block ${
+              isCurrent ? 'text-white/75 dark:text-[#4B5058]' : 'text-ink-muted'
+            }`}
+          >
             {track.genre}
           </span>
 
-          <span className="font-mono-tabular hidden text-right text-xs font-semibold text-ink-muted sm:block">
+          <span
+            className={`font-mono-tabular hidden text-right text-xs font-semibold sm:block ${
+              isCurrent ? 'text-white/85 dark:text-[#2B2F36]' : 'text-ink-muted'
+            }`}
+          >
             {formatDuration(track.duration)}
           </span>
         </>
@@ -197,8 +216,12 @@ export const TrackRow = memo(function TrackRow({
           title="More actions"
           className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
             menuOpen
-              ? 'bg-accent-soft text-accent'
-              : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
+              ? isCurrent
+                ? 'bg-white/20 text-white dark:bg-black/15 dark:text-[#0B0C0E]'
+                : 'bg-accent-soft text-accent'
+              : isCurrent
+                ? 'text-white/90 hover:bg-white/15 dark:text-[#0B0C0E] dark:hover:bg-black/10'
+                : 'text-ink-muted hover:bg-surface-hover hover:text-ink'
           }`}
         >
           <MoreVertical size={17} />

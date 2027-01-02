@@ -473,7 +473,7 @@ export async function searchTracksSmart(params: {
     signal
   );
   if (backendData && Array.isArray(backendData.tracks)) {
-    return backendData.tracks;
+    return backendData.tracks.filter((t) => !t.isPreview && t.source !== 'itunes');
   }
 
   if (source === 'jiosaavn') {
@@ -482,28 +482,23 @@ export async function searchTracksSmart(params: {
   if (source === 'audius') {
     return searchDirectAudius(trimmed, limit, signal);
   }
-  if (source === 'itunes') {
-    return searchDirectItunes(trimmed, limit, signal);
-  }
-  if (source === 'youtube') {
+  if (source === 'youtube' || source === 'itunes') {
     const yt = await searchDirectYouTubeMusic(trimmed, limit, 'Music', signal);
     return yt.length > 0 ? yt : searchDirectJioSaavn(trimmed, limit, 'All Genres', signal);
   }
 
-  const [saavnRes, audiusRes, ytRes, itunesRes] = await Promise.allSettled([
+  const [saavnRes, audiusRes, ytRes] = await Promise.allSettled([
     searchDirectJioSaavn(trimmed, Math.ceil(limit * 0.6), 'All Genres', signal),
     searchDirectAudius(trimmed, Math.ceil(limit * 0.25), signal),
-    searchDirectYouTubeMusic(trimmed, Math.ceil(limit * 0.35), 'Music', signal),
-    searchDirectItunes(trimmed, Math.ceil(limit * 0.15), signal),
+    searchDirectYouTubeMusic(trimmed, Math.ceil(limit * 0.4), 'Music', signal),
   ]);
 
   const combined: Track[] = [
     ...(saavnRes.status === 'fulfilled' ? saavnRes.value : []),
     ...(ytRes.status === 'fulfilled' ? ytRes.value : []),
     ...(audiusRes.status === 'fulfilled' ? audiusRes.value : []),
-    ...(itunesRes.status === 'fulfilled' ? itunesRes.value : []),
   ];
-  return dedupeTracks(combined).slice(0, limit);
+  return dedupeTracks(combined).filter((t) => !t.isPreview).slice(0, limit);
 }
 
 export async function fetchGenreThumbnailsSmart(params: {
@@ -650,8 +645,8 @@ function withFastTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promi
 }
 
 /**
- * Resolves a verified playable HTML-audio track (JioSaavn 320kbps -> Audius -> iTunes)
- * when a YouTube track is embed-restricted or fails to stream.
+ * Resolves a verified full-length playable HTML-audio track (JioSaavn 320kbps -> Audius)
+ * when a YouTube track is embed-restricted, backgrounded, or fails to stream.
  */
 export async function resolveMultiSourceFallbackTrack(
   track: Track,
@@ -661,43 +656,35 @@ export async function resolveMultiSourceFallbackTrack(
   if (queries.length === 0) return null;
 
   const primaryQuery = queries[0];
-  const [saavnTracks, itunesTracks] = await Promise.all([
+  const [saavnTracks, audiusTracks] = await Promise.all([
     withFastTimeout(
       searchTracksSmart({ query: primaryQuery, source: 'jiosaavn', limit: 6, signal, optional: true }),
       3_000,
       []
     ),
     withFastTimeout(
-      searchTracksSmart({ query: primaryQuery, source: 'itunes', limit: 5, signal, optional: true }),
-      3_000,
+      searchTracksSmart({ query: primaryQuery, source: 'audius', limit: 5, signal, optional: true }),
+      2_200,
       []
     ),
   ]);
 
-  let match = pickBestFallbackTrack(track, [...saavnTracks, ...itunesTracks]);
-  if (!match) {
-    const audiusTracks = await withFastTimeout(
-      searchTracksSmart({ query: primaryQuery, source: 'audius', limit: 5, signal, optional: true }),
-      1_800,
-      []
-    );
-    match = pickBestFallbackTrack(track, audiusTracks);
-  }
+  let match = pickBestFallbackTrack(track, [...saavnTracks, ...audiusTracks]);
 
   if (!match && queries[1]) {
-    const [saavn2, itunes2] = await Promise.all([
+    const [saavn2, audius2] = await Promise.all([
       withFastTimeout(
         searchTracksSmart({ query: queries[1], source: 'jiosaavn', limit: 6, signal, optional: true }),
         3_000,
         []
       ),
       withFastTimeout(
-        searchTracksSmart({ query: queries[1], source: 'itunes', limit: 5, signal, optional: true }),
-        3_000,
+        searchTracksSmart({ query: queries[1], source: 'audius', limit: 5, signal, optional: true }),
+        2_200,
         []
       ),
     ]);
-    match = pickBestFallbackTrack(track, [...saavn2, ...itunes2]);
+    match = pickBestFallbackTrack(track, [...saavn2, ...audius2]);
   }
 
   if (!match) return null;

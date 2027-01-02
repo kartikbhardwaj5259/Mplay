@@ -332,12 +332,6 @@ export const TrackCard = memo(function TrackCard({
                 <span className="shrink-0 font-bold text-accent">HD</span>
               </>
             )}
-            {track.isPreview && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="shrink-0">{formatTrackQualityLabel(track)}</span>
-              </>
-            )}
           </p>
         )}
       </div>

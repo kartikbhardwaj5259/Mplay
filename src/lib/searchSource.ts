@@ -15,7 +15,6 @@ export const SEARCH_SOURCE_OPTIONS: ReadonlyArray<SearchSourceOption> = [
   { id: 'all', label: 'All' },
   { id: 'jiosaavn', label: 'HD 320kbps' },
   { id: 'audius', label: 'Audius' },
-  { id: 'itunes', label: 'Previews' },
 ] as const;
 
 export function normalizeSearchSource(value: unknown): SearchSource {
@@ -23,8 +22,7 @@ export function normalizeSearchSource(value: unknown): SearchSource {
     value === 'youtube' ||
     value === 'all' ||
     value === 'jiosaavn' ||
-    value === 'audius' ||
-    value === 'itunes'
+    value === 'audius'
   ) {
     return value;
   }

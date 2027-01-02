@@ -153,6 +153,16 @@ export function YouTubePlayer({
     onAutoplayBlocked,
   };
 
+  const syncPlayerVolume = (p: YTPlayerInstance) => {
+    const vol = Math.round(Math.min(Math.max(propsRef.current.volume, 0), 1) * 100);
+    p.setVolume(vol);
+    if (propsRef.current.isMuted) {
+      p.mute();
+    } else {
+      p.unMute();
+    }
+  };
+
   // Lazy-create the YouTube player the first time a YouTube track is loaded
   useEffect(() => {
     if (!videoId || playerRef.current || !containerRef.current) return;
@@ -257,11 +267,14 @@ export function YouTubePlayer({
               if (e.data === YT.PlayerState.PLAYING) {
                 endedReportedForIdRef.current = null;
                 p.setPlaybackQuality?.(propsRef.current.audioQuality === 'hd' ? 'hd1080' : 'default');
+                syncPlayerVolume(p);
                 propsRef.current.onAutoplayBlocked(false);
                 const dur = p.getDuration();
                 if (Number.isFinite(dur) && dur > 0) {
                   propsRef.current.onDurationChange(dur);
                 }
+              } else if (e.data === YT.PlayerState.BUFFERING || e.data === YT.PlayerState.CUED) {
+                syncPlayerVolume(p);
               } else if (e.data === YT.PlayerState.ENDED) {
                 if (endedReportedForIdRef.current !== activeId) {
                   endedReportedForIdRef.current = activeId;
@@ -376,16 +389,26 @@ export function YouTubePlayer({
     const p = playerRef.current;
     if (!p || !readyRef.current) return;
     try {
-      p.setVolume(Math.round(Math.min(Math.max(volume, 0), 1) * 100));
-      if (isMuted) {
-        p.mute();
-      } else {
-        p.unMute();
-      }
+      syncPlayerVolume(p);
     } catch {
       // Ignore
     }
   }, [volume, isMuted]);
+
+  // Re-assert unmute + volume across background/foreground transitions
+  useEffect(() => {
+    const onVisibility = () => {
+      const p = playerRef.current;
+      if (!p || !readyRef.current || !propsRef.current.videoId) return;
+      try {
+        syncPlayerVolume(p);
+      } catch {
+        // Ignore
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
 
   // Handle explicit seek requests
   useEffect(() => {
@@ -431,6 +454,7 @@ export function YouTubePlayer({
           playIntentSinceMs = 0;
           nudgedForIntent = false;
           stalledReported = false;
+          syncPlayerVolume(p);
           const cur = p.getCurrentTime();
           const dur = p.getDuration();
           if (Number.isFinite(cur) && cur >= 0) {
@@ -441,6 +465,7 @@ export function YouTubePlayer({
           }
         } else if (state === 3) {
           // Actively buffering (e.g. after moving seek bar) — give buffer breathing room without fallback swap
+          syncPlayerVolume(p);
           playIntentSinceMs = Date.now();
         } else if (state === 0 && endedReportedForIdRef.current !== videoId) {
           endedReportedForIdRef.current = videoId;

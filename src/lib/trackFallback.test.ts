@@ -20,7 +20,7 @@ describe('trackFallback', () => {
     assert.equal(cleanTrackQueryText('Kesariya (Lyrics) | Brahmastra'), 'Kesariya');
   });
 
-  it('rejects karaoke covers when matching an original track and selects the real studio track', () => {
+  it('rejects karaoke covers and 30s previews, selecting the real full-length studio track', () => {
     const source = { title: 'Believer', artist: 'Imagine Dragons', duration: 204 };
     const karaoke = {
       title: 'Believer (Originally Perfomed By Imagine Dragons) (Melody Karaoke Version)',
@@ -29,17 +29,25 @@ describe('trackFallback', () => {
       source: 'jiosaavn' as const,
       isPreview: false,
     };
-    const originalItunes = {
+    const previewTrack = {
       title: 'Believer',
       artist: 'Imagine Dragons',
       duration: 30,
       source: 'itunes' as const,
       isPreview: true,
     };
+    const originalAudius = {
+      title: 'Believer',
+      artist: 'Imagine Dragons',
+      duration: 204,
+      source: 'audius' as const,
+      isPreview: false,
+    };
 
     assert.ok(scoreFallbackTrackMatch(source, karaoke) < 0);
-    const picked = pickBestFallbackTrack(source, [karaoke, originalItunes]);
-    assert.equal(picked?.source, 'itunes');
+    assert.ok(scoreFallbackTrackMatch(source, previewTrack) < 0);
+    const picked = pickBestFallbackTrack(source, [karaoke, previewTrack, originalAudius]);
+    assert.equal(picked?.source, 'audius');
     assert.equal(picked?.artist, 'Imagine Dragons');
   });
 
@@ -60,7 +68,7 @@ describe('trackFallback', () => {
     assert.equal(pickBestFallbackTrack(source, [wrongTrack]), null);
   });
 
-  it('prefers full-length JioSaavn studio track over preview when both are genuine matches', () => {
+  it('prefers full-length JioSaavn studio track over Audius when both match', () => {
     const source = { title: 'Kesariya', artist: 'Arijit Singh, Pritam', duration: 268 };
     const saavn = {
       title: 'Kesariya',
@@ -69,15 +77,15 @@ describe('trackFallback', () => {
       source: 'jiosaavn' as const,
       isPreview: false,
     };
-    const itunes = {
+    const audius = {
       title: 'Kesariya',
       artist: 'Pritam & Arijit Singh',
-      duration: 30,
-      source: 'itunes' as const,
-      isPreview: true,
+      duration: 268,
+      source: 'audius' as const,
+      isPreview: false,
     };
 
-    const picked = pickBestFallbackTrack(source, [itunes, saavn]);
+    const picked = pickBestFallbackTrack(source, [audius, saavn]);
     assert.equal(picked?.source, 'jiosaavn');
   });
 });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ListPlus,
+  MoreVertical,
   Sliders,
   SlidersHorizontal,
   Sparkles,
@@ -26,6 +27,9 @@ interface NowPlayingOptionsMenuProps {
   theme: ThemeMode;
   accentTheme: AccentThemeId;
   appearance: AppearanceSettings;
+  triggerVariant?: 'pill' | 'circle';
+  circleSize?: 'md' | 'sm';
+  menuPlacement?: 'top' | 'bottom';
   onToggleAutoplay: () => void;
   onQueueSimilar: () => void;
   onChangeAudioQuality: (mode: AudioQualityMode) => void;
@@ -42,6 +46,9 @@ export function NowPlayingOptionsMenu({
   theme,
   accentTheme,
   appearance,
+  triggerVariant = 'pill',
+  circleSize = 'md',
+  menuPlacement = 'top',
   onToggleAutoplay,
   onQueueSimilar,
   onChangeAudioQuality,
@@ -78,28 +85,52 @@ export function NowPlayingOptionsMenu({
 
   return (
     <div ref={containerRef} className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((prev) => !prev)}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-label="More playback and player customization options"
-        title="Customize & options"
-        className={`flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all active:scale-95 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
-          open
-            ? 'border-accent/40 bg-accent-soft text-accent'
-            : 'border-line bg-panel text-ink-muted hover:bg-surface-hover hover:text-ink'
-        }`}
-      >
-        <SlidersHorizontal size={14} />
-        <span className="hidden sm:inline">Options</span>
-      </button>
+      {triggerVariant === 'circle' ? (
+        <button
+          type="button"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="More playback and player customization options"
+          title="Customize & options"
+          className={`flex ${
+            circleSize === 'sm' ? 'h-10 w-10' : 'h-12 w-12'
+          } items-center justify-center rounded-full border backdrop-blur-md transition-all active:scale-95 focus-visible:outline-2 focus-visible:outline-white ${
+            open
+              ? 'border-white/40 bg-white/25 text-white'
+              : 'border-white/15 bg-white/14 text-white hover:bg-white/22'
+          }`}
+        >
+          <MoreVertical size={circleSize === 'sm' ? 18 : 20} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          onClick={() => setOpen((prev) => !prev)}
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-label="More playback and player customization options"
+          title="Customize & options"
+          className={`flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all active:scale-95 whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-accent ${
+            open
+              ? 'border-accent/40 bg-accent-soft text-accent'
+              : 'border-line bg-panel text-ink-muted hover:bg-surface-hover hover:text-ink'
+          }`}
+        >
+          <SlidersHorizontal size={14} />
+          <span className="hidden sm:inline">Options</span>
+        </button>
+      )}
 
       {open && (
         <div
           role="menu"
           aria-label="Playback and player customization options"
-          className="animate-popup-in absolute right-0 bottom-full z-50 mb-3 max-h-[75dvh] w-[296px] overflow-y-auto rounded-2xl border border-line-strong bg-panel p-3.5 shadow-2xl"
+          className={`animate-popup-in absolute right-0 z-50 w-[296px] overflow-y-auto rounded-2xl border border-line-strong bg-panel p-3.5 shadow-2xl ${
+            menuPlacement === 'bottom'
+              ? 'top-full mt-2 max-h-[58dvh]'
+              : 'bottom-full mb-3 max-h-[75dvh]'
+          }`}
         >
           {/* Auto-Queue & Smart Add */}
           {!inRoom && (
@@ -147,9 +178,11 @@ export function NowPlayingOptionsMenu({
             <p className="px-1 text-[11px] font-bold uppercase tracking-wider text-ink-subtle">
               Expanded Player Style
             </p>
-            <div className="grid grid-cols-2 gap-1 rounded-full bg-surface p-1">
+            <div className="grid grid-cols-2 gap-1 rounded-2xl bg-surface p-1">
               {([
-                { id: 'framed', label: 'Framed Art' },
+                { id: 'framed', label: 'Framed' },
+                { id: 'immersive', label: 'Immersive' },
+                { id: 'apple', label: 'Apple Music' },
                 { id: 'fullscreen', label: 'Full Screen' },
               ] as Array<{ id: ArtworkLayout; label: string }>).map((opt) => (
                 <button
@@ -158,7 +191,7 @@ export function NowPlayingOptionsMenu({
                   role="menuitemradio"
                   aria-checked={appearance.artworkLayout === opt.id}
                   onClick={() => onChangeAppearance({ artworkLayout: opt.id })}
-                  className={`rounded-full px-2 py-1 text-[11px] font-semibold transition-all ${
+                  className={`rounded-xl px-2 py-1.5 text-[11px] font-semibold transition-all whitespace-nowrap ${
                     appearance.artworkLayout === opt.id
                       ? 'glass-tab-active text-accent'
                       : 'text-ink-muted hover:text-ink'

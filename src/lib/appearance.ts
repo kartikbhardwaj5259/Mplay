@@ -1,5 +1,5 @@
 export type GlassIntensity = 'clear' | 'balanced' | 'frosted';
-export type ArtworkLayout = 'fullscreen' | 'framed';
+export type ArtworkLayout = 'framed' | 'immersive' | 'apple' | 'fullscreen';
 export type ListDensity = 'comfortable' | 'compact';
 export type FontScale = 'compact' | 'default' | 'large';
 export type FontFamilyMode = 'system' | 'roboto';
@@ -96,16 +96,17 @@ export const DEFAULT_APPEARANCE_SETTINGS: AppearanceSettings = {
   miniPlayerSeekRing: true,
   miniPlayerCompact: false,
   sliderStyle: 'squeezy',
-  paletteStyle: 'modern',
+  paletteStyle: 'monochrome',
 };
 
-const STORAGE_KEY = 'soundroom_appearance_v4';
+const STORAGE_KEY = 'soundroom_appearance_v5';
+const LEGACY_V4_KEY = 'soundroom_appearance_v4';
 const LEGACY_V3_KEY = 'soundroom_appearance_v3';
 const LEGACY_V2_KEY = 'soundroom_appearance_v2';
 const LEGACY_V1_KEY = 'soundroom_appearance_v1';
 
 const VALID_GLASS: ReadonlySet<string> = new Set(['clear', 'balanced', 'frosted']);
-const VALID_ARTWORK: ReadonlySet<string> = new Set(['fullscreen', 'framed']);
+const VALID_ARTWORK: ReadonlySet<string> = new Set(['framed', 'immersive', 'apple', 'fullscreen']);
 const VALID_DENSITY: ReadonlySet<string> = new Set(['comfortable', 'compact']);
 const VALID_FONT_FAMILY: ReadonlySet<string> = new Set(['system', 'roboto']);
 const VALID_FONT_SCALE: ReadonlySet<string> = new Set(['compact', 'default', 'large']);
@@ -242,15 +243,28 @@ export function loadAppearanceSettings(): AppearanceSettings {
     if (raw) {
       return normalizeAppearanceSettings(JSON.parse(raw));
     }
+    const v4 = localStorage.getItem(LEGACY_V4_KEY);
+    if (v4) {
+      const migrated = normalizeAppearanceSettings(JSON.parse(v4));
+      return { ...migrated, paletteStyle: DEFAULT_APPEARANCE_SETTINGS.paletteStyle };
+    }
     const v3 = localStorage.getItem(LEGACY_V3_KEY);
     if (v3) {
       const migrated = normalizeAppearanceSettings(JSON.parse(v3));
-      return { ...migrated, sliderStyle: DEFAULT_APPEARANCE_SETTINGS.sliderStyle };
+      return {
+        ...migrated,
+        sliderStyle: DEFAULT_APPEARANCE_SETTINGS.sliderStyle,
+        paletteStyle: DEFAULT_APPEARANCE_SETTINGS.paletteStyle,
+      };
     }
     const v2 = localStorage.getItem(LEGACY_V2_KEY);
     if (v2) {
       const migrated = normalizeAppearanceSettings(JSON.parse(v2));
-      return { ...migrated, sliderStyle: DEFAULT_APPEARANCE_SETTINGS.sliderStyle };
+      return {
+        ...migrated,
+        sliderStyle: DEFAULT_APPEARANCE_SETTINGS.sliderStyle,
+        paletteStyle: DEFAULT_APPEARANCE_SETTINGS.paletteStyle,
+      };
     }
     const legacyRaw = localStorage.getItem(LEGACY_V1_KEY);
     if (legacyRaw) {
@@ -259,6 +273,7 @@ export function loadAppearanceSettings(): AppearanceSettings {
         ...migrated,
         artworkLayout: DEFAULT_APPEARANCE_SETTINGS.artworkLayout,
         sliderStyle: DEFAULT_APPEARANCE_SETTINGS.sliderStyle,
+        paletteStyle: DEFAULT_APPEARANCE_SETTINGS.paletteStyle,
       };
     }
     return { ...DEFAULT_APPEARANCE_SETTINGS };
